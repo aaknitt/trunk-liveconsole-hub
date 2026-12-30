@@ -84,7 +84,8 @@ add cards, pick one talkgroup or a scan list, volume/pan, hold/skip on scan card
 
 1. Open the hub’s home page (ask the person who runs the hub for the link).
 2. Wait until the status pill says **Hub connected**.
-3. **Add card** — choose mode (one talkgroup / scan / priority) and pick talkgroups from the catalog.
+3. **Add card** — choose a **recorder**, then mode (one talkgroup / scan / priority), then talkgroups
+   from that recorder only. One card = one recorder; use several cards for several recorders.
 4. Turn **Audio on** on a card; click **Start audio** once when the banner asks (browser rule).
 5. Optional: **Layouts ▾** for compact cards and saved layouts.
 
