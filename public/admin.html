@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hub admin — recorders</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="app">
+      <h1>Live Console Hub</h1>
+      <span class="pill" id="authPill">auth off</span>
+      <nav>
+        <a href="/">Listen</a>
+        <a href="/admin"><strong>Admin</strong></a>
+      </nav>
+    </header>
+
+    <p class="lead">
+      Add each Trunk Recorder Pro you want this hub to pull from. Single-user for now — anyone who can
+      open this page can change the list (run the hub only on a trusted network or Tailnet).
+    </p>
+
+    <div class="callout">
+      <strong>On each recorder, check:</strong>
+      <ol>
+        <li>The hub computer can reach it (same LAN, Tailscale IP, or hostname).</li>
+        <li>If <em>Signing in</em> is on: create a <strong>View</strong> (listen) user token in Setup → Access, copy the <code>trp_…</code> secret once.</li>
+        <li>If signing in is off: leave the token blank.</li>
+        <li>Paste the recorder’s <strong>web address</strong> as you open it in a browser (for example <code>http://100.x.x.x:8080</code>). The hub turns that into the WebSocket API path for you.</li>
+      </ol>
+    </div>
+
+    <div class="panel">
+      <h3>Your recorders</h3>
+      <ul class="list" id="list"></ul>
+      <p class="empty" id="empty" hidden>No recorders yet — add one below.</p>
+    </div>
+
+    <div class="panel">
+      <h3 id="formTitle">Add a recorder</h3>
+      <form id="form" class="grid">
+        <input type="hidden" id="editId" value="" />
+        <label class="field">
+          Name
+          <input id="label" required maxlength="80" placeholder="Home" autocomplete="off" />
+        </label>
+        <p class="hint">Shown in the listen UI. An id is made from this name (you can change the id only when adding).</p>
+        <label class="field" id="idField">
+          Id (optional)
+          <input id="id" maxlength="40" placeholder="home" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" />
+        </label>
+        <p class="hint">Stable key for this hub. Leave blank to generate from the name. Must be unique here.</p>
+        <label class="field">
+          Recorder address
+          <input id="address" required placeholder="http://192.168.1.10:8080" autocomplete="off" />
+        </label>
+        <p class="hint">Same URL you use for the Trunk Recorder Pro dashboard. <code>https://</code> becomes a secure WebSocket.</p>
+        <label class="field">
+          Access token (if signing in is on)
+          <input id="token" type="password" placeholder="trp_…" autocomplete="off" />
+        </label>
+        <p class="hint" id="tokenHint">Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.</p>
+        <div class="row">
+          <button class="btn primary" type="submit" id="saveBtn">Add recorder</button>
+          <button class="btn" type="button" id="cancelBtn" hidden>Cancel</button>
+        </div>
+        <p class="err" id="err" hidden></p>
+        <p class="ok-msg" id="ok" hidden></p>
+      </form>
+    </div>
+  </div>
+  <script src="/admin.js" type="module"></script>
+</body>
+</html>

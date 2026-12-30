@@ -1,5 +1,5 @@
 import { mergeCatalog, type Catalog } from "./catalog.js";
-import type { HubConfig } from "./config.js";
+import { recorderPublic, saveConfig, type HubConfig, type RecorderConfig } from "./config.js";
 import {
   filterMatches,
   groupByRecorder,
@@ -25,15 +25,14 @@ export class Hub {
   private clients = new Map<string, ClientSession>();
   private catalog: Catalog = { systems: [], talkgroups: [], recorders: [] };
   private catalogVersion = 0;
+  private persistPath: string;
 
-  constructor(readonly config: HubConfig) {
-    for (const r of config.recorders) {
-      const up = new TrpUpstream(r);
-      up.onStatus = () => this.rebuildCatalog();
-      up.onCatalog = () => this.rebuildCatalog();
-      up.onAudio = (frame) => this.fanoutAudio(up, frame);
-      this.upstreams.set(r.id, up);
-    }
+  constructor(
+    readonly config: HubConfig,
+    persistPath = process.env.HUB_CONFIG ?? "config.json",
+  ) {
+    this.persistPath = persistPath;
+    for (const r of config.recorders) this.attachUpstream(r);
   }
 
   start(): void {
@@ -51,17 +50,55 @@ export class Hub {
       auth: this.config.auth,
       catalogVersion: this.catalogVersion,
       clients: this.clients.size,
-      recorders: [...this.upstreams.values()].map((u) => ({
-        id: u.id,
-        connected: u.connected,
-        version: u.version ?? null,
-        capabilities: u.capabilities,
-      })),
+      recorders: this.listRecorders(),
     };
+  }
+
+  listRecorders() {
+    return this.config.recorders.map((r) => {
+      const up = this.upstreams.get(r.id);
+      return recorderPublic(r, !!up?.connected, up?.version);
+    });
   }
 
   getCatalog(): Catalog {
     return this.catalog;
+  }
+
+  /** Add or replace a recorder; persists config and (re)connects. */
+  upsertRecorder(rec: RecorderConfig): void {
+    const existing = this.config.recorders.findIndex((r) => r.id === rec.id);
+    if (existing >= 0) this.config.recorders[existing] = rec;
+    else this.config.recorders.push(rec);
+    this.persist();
+
+    const old = this.upstreams.get(rec.id);
+    if (old) {
+      old.stop();
+      this.upstreams.delete(rec.id);
+    }
+    const up = this.attachUpstream(rec);
+    up.start();
+    this.rebuildCatalog();
+    this.syncListens();
+  }
+
+  removeRecorder(id: string): boolean {
+    const i = this.config.recorders.findIndex((r) => r.id === id);
+    if (i < 0) return false;
+    this.config.recorders.splice(i, 1);
+    this.persist();
+    const up = this.upstreams.get(id);
+    if (up) {
+      up.stop();
+      this.upstreams.delete(id);
+    }
+    for (const c of this.clients.values()) {
+      c.filters = c.filters.filter((f) => f.recorder !== id);
+    }
+    this.rebuildCatalog();
+    this.syncListens();
+    return true;
   }
 
   addClient(client: ClientSession): void {
@@ -83,7 +120,6 @@ export class Hub {
     this.syncListens();
   }
 
-  /** Client updated its listen filters (empty → off). */
   setClientFilters(id: string, filters: HubFilter[]): void {
     const c = this.clients.get(id);
     if (!c) return;
@@ -97,13 +133,25 @@ export class Hub {
         this.setClientFilters(id, []);
         return;
       }
-      const filters = normalizeClientFilters(msg);
-      this.setClientFilters(id, filters);
+      this.setClientFilters(id, normalizeClientFilters(msg));
       return;
     }
     if (msg.type === "ping") {
       this.clients.get(id)?.sendJson({ type: "pong", t: msg.t });
     }
+  }
+
+  private persist(): void {
+    saveConfig(this.config, this.persistPath);
+  }
+
+  private attachUpstream(r: RecorderConfig): TrpUpstream {
+    const up = new TrpUpstream(r);
+    up.onStatus = () => this.rebuildCatalog();
+    up.onCatalog = () => this.rebuildCatalog();
+    up.onAudio = (frame) => this.fanoutAudio(up, frame);
+    this.upstreams.set(r.id, up);
+    return up;
   }
 
   private rebuildCatalog(): void {
@@ -118,8 +166,7 @@ export class Hub {
     const all = [...this.clients.values()].flatMap((c) => c.filters);
     const byRec = groupByRecorder(all);
     for (const [id, up] of this.upstreams) {
-      const filters = byRec.get(id) ?? [];
-      up.setListen(mergeFiltersForRecorder(filters));
+      up.setListen(mergeFiltersForRecorder(byRec.get(id) ?? []));
     }
   }
 
@@ -157,7 +204,6 @@ function normalizeClientFilters(msg: Record<string, unknown>): HubFilter[] {
     }
     return out;
   }
-  // Single filter form: { recorder, system, talkgroup? }
   const recorder = String(msg.recorder ?? "");
   const system = typeof msg.system === "string" ? msg.system : "";
   if (!recorder || !system) return out;

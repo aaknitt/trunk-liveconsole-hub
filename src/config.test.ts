@@ -13,6 +13,20 @@ describe("validateConfig", () => {
     expect(c.recorders[0].token).toBeUndefined();
   });
 
+  it("allows zero recorders (add them in the admin UI)", () => {
+    const c = validateConfig({ listen: { port: 9090 }, auth: "off", recorders: [] });
+    expect(c.recorders).toEqual([]);
+  });
+
+  it("normalizes an http address to ws …/api/ws", () => {
+    const c = validateConfig({
+      listen: { port: 9090 },
+      auth: "off",
+      recorders: [{ id: "a", url: "http://10.0.0.2:8080" }],
+    });
+    expect(c.recorders[0].url).toBe("ws://10.0.0.2:8080/api/ws");
+  });
+
   it("rejects unknown auth and duplicate ids", () => {
     expect(() =>
       validateConfig({

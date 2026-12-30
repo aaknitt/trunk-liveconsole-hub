@@ -1,89 +1,149 @@
 # Live Console Hub
 
-A **pull-hub** for [Trunk Recorder Pro](https://github.com/robotastic/trunk-recorder-pro): one
-upstream control + listen connection per recorder, fan-out to many
-[Live Console](https://github.com/aaknitt/trunk-liveconsole) clients.
+One place that **pulls live audio and talkgroup lists** from one or more
+[Trunk Recorder Pro](https://github.com/robotastic/trunk-recorder-pro) installs, and lets people
+**listen in a browser**. Many listeners share one connection per recorder (less load than each
+browser talking to TRP itself).
 
-On a Tailnet or LAN you can run with **auth off**. A public/cloud deploy will use pluggable
-identity later (Google / GitHub / OIDC / reverse-proxy); that is not in this version.
+This is a separate product from the [Live Console](https://github.com/aaknitt/trunk-liveconsole)
+interface. Right now it has its own simple Listen and Admin pages (single-user, no login).
 
-This is its own product. The Live Console interface stays a separate repo and will point at a
-hub once the hub’s listen API is wired in the client.
-
-## What it does (0.1)
-
-- Reads `config.json`: bind address and a list of recorders (`id`, `ws://…/api/ws`, optional `token`)
-- Opens a **control** WebSocket to each TRP (no browser `Origin`), keeps `hello` / `config` /
-  `talkgroups`, reconnects on drop
-- Serves **`GET /health`**, **`GET /catalog`**, and **`WS /ws`**
-- Clients receive a merged **catalog** (systems and talkgroups tagged with `recorder` id)
-- Client `listen` with `{ filters: [{ recorder, system, talkgroup? }, …] }` — per-recorder filter
-  **union** on one upstream listen; audio is fan’d out as hub-wrapped binary frames
+---
 
 ## Quick start
 
 ```bash
-cp config.example.json config.json
-# edit recorders[].url (and token if the recorder has signing in on)
+git clone https://github.com/aaknitt/trunk-liveconsole-hub.git
+cd trunk-liveconsole-hub
 npm ci
-npm test
 npm run dev
 ```
 
-Then:
+Open:
 
-- `http://127.0.0.1:9090/health`
-- `http://127.0.0.1:9090/catalog`
-- WebSocket `ws://127.0.0.1:9090/ws`
+| Page | URL |
+|---|---|
+| **Listen** (pick talkgroups, play audio) | http://127.0.0.1:9090/ |
+| **Admin** (add / edit recorders) | http://127.0.0.1:9090/admin |
 
-```js
-const ws = new WebSocket("ws://127.0.0.1:9090/ws");
-ws.onmessage = (ev) => {
-  if (typeof ev.data === "string") console.log(JSON.parse(ev.data));
-};
-ws.onopen = () => {
-  ws.send(JSON.stringify({
-    type: "listen",
-    on: true,
-    filters: [{ recorder: "home", system: "dcfd", talkgroup: 101 }],
-  }));
-};
+On first run the hub creates `config.json` if it’s missing. Prefer the Admin page over editing
+JSON by hand.
+
+`auth` is **off**: anyone who can reach the hub can listen and change recorders. Use a Tailnet or
+LAN you trust. Google / GitHub / OIDC come later.
+
+---
+
+## If you run a Trunk Recorder Pro (feed the hub)
+
+The hub **connects out** to your recorder. You do not install a plugin for this.
+
+### What to prepare on TRP
+
+1. **Reachability** — The machine running the hub must open a WebSocket to the recorder  
+   (same LAN, Tailscale IP, or a hostname). In TRP, bind the server so it’s reachable from that
+   machine (not only `localhost`, unless the hub runs on the same computer).
+
+2. **Signing in**
+   - **Off:** leave the hub’s token field empty.
+   - **On:** in TRP **Setup → Access**, create a user with the **View** role (listen-only),  
+     **New token**, and copy the secret while it’s shown (`trp_` followed by hex). Paste that into
+     the hub Admin form. A listen token is enough; the hub does not need Admin/control.
+
+3. **Address to copy** — Use the same URL you open in a browser for the TRP dashboard, for example:
+   - `http://192.168.1.50:8080`
+   - `http://100.x.x.x:8080` (Tailscale)
+   - `https://radio.your-tailnet.ts.net`  
+
+   Paste that into **Recorder address** on the Admin page. The hub converts it to  
+   `ws://…/api/ws` or `wss://…/api/ws` for you. You do **not** need to type `/api/ws` yourself.
+
+4. **Name** — A short label such as `Home` or `Cabin`. The hub also keeps an **id** (from the name
+   unless you set one). The id must be unique **on this hub**; it’s how listen selections refer to
+   that recorder.
+
+### What does *not* matter for the hub
+
+- Installing Live Console as a TRP interface (optional; separate from the hub).
+- Browser “allowed origins” for the hub’s own connection (the hub is not a browser tab).
+- Sharing to the public Trunk Recorder directory (unrelated).
+
+### Checklist
+
+- [ ] Hub host can ping / open the recorder’s HTTP port  
+- [ ] Token pasted if signing in is on; blank if not  
+- [ ] Admin shows **connected** and a TRP version after a few seconds  
+- [ ] Listen page lists that recorder’s systems and talkgroups  
+
+---
+
+## If you only want to listen (client)
+
+1. Open the hub’s **Listen** page (ask the person who runs the hub for the link).
+2. Wait until the status pill says **connected**.
+3. Expand a system, tick the talkgroups you want.
+4. Click **Start audio** once (required by the browser), then leave the tab open.
+
+Selected talkgroups stay requested while the page is open. Closing the tab stops your listen;
+other listeners are unaffected. The hub still uses a **single** upstream listen per recorder for
+everyone.
+
+There is no account yet — if you can open the page, you can listen (and if you can open Admin, you
+can change recorders).
+
+---
+
+## Admin page (single user)
+
+**Admin** → add, edit, or remove recorders. Changes are written to `config.json` and the hub
+reconnects without a restart.
+
+| Field | What to enter |
+|---|---|
+| Name | Friendly label (`Home`) |
+| Id | Optional; unique on this hub (`home`). Auto-filled from the name when adding |
+| Recorder address | Dashboard URL (`http://host:8080`) |
+| Access token | `trp_…` if TRP signing-in is on; otherwise empty |
+
+---
+
+## Config file (optional)
+
+[`config.example.json`](config.example.json) shows the shape. Useful fields:
+
+| Field | Meaning |
+|---|---|
+| `listen.host` / `listen.port` | Where the hub’s web UI and WebSocket listen (default `0.0.0.0:9090`) |
+| `auth` | Only `"off"` in this version |
+| `recorders[].id` | Stable id (unique on this hub) |
+| `recorders[].label` | Display name |
+| `recorders[].url` | `ws://` or `wss://` … `/api/ws` |
+| `recorders[].token` | Optional `trp_…` |
+
+`HUB_CONFIG` can point at another path (default `config.json`). Prefer Admin for day-to-day changes.
+
+---
+
+## Develop
+
+```bash
+npm test          # unit tests
+npm run dev       # tsx watch
+npm run build && npm start
 ```
 
-Hub audio frames start with byte `0x48` (`H`), then a length-prefixed recorder id (UTF-8), then
-the original TRP PCM (`2`) or Opus (`3`) frame.
+API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,  
+`PUT|DELETE /api/recorders/:id`, `WS /ws`.
 
-## Config
+---
 
-See [`config.example.json`](config.example.json).
+## Roadmap (not in this version)
 
-| Field | |
-|---|---|
-| `listen.host` / `listen.port` | HTTP + WebSocket bind |
-| `auth` | Only `"off"` in 0.1 |
-| `recorders[].id` | Stable id clients put on filters |
-| `recorders[].url` | `ws://` or `wss://` … `/api/ws` |
-| `recorders[].token` | Optional `trp_…` access token |
-
-`HUB_CONFIG` may point at another config path (default `config.json`).
-
-## Auth (roadmap)
-
-| Mode | When |
-|---|---|
-| `off` | Private Tailnet / LAN (this version) |
-| OIDC / Google / GitHub | Cloud or shared host |
-| Reverse-proxy | Self-host behind Authelia / Cloudflare Access / etc. |
-
-Per-user TRP registration, invite links, and ACLs come with real auth. Hub → TRP auth stays
-TRP access tokens, not Google.
-
-## Relation to Live Console
-
-Phase 1 Live Console already shares one listen socket **per browser page**. This hub shares one
-listen socket **per recorder across many clients**. Pointing the console UI at the hub is a
-follow-on change; the hub API is built first.
+- Google / GitHub / OIDC / reverse-proxy login  
+- Per-user recorders and invite links  
+- Map / distance-ordered talkgroup pickers  
+- Pointing the full Live Console UI at the hub  
 
 ## License
 
-GPL-3.0-or-later (same as Live Console).
+GPL-3.0-or-later.

@@ -99,7 +99,7 @@ export class TrpUpstream {
 
     this.ensureAudio(() => {
       if (!this.audio || this.audio.readyState !== WebSocket.OPEN) return;
-      const codec = this.capabilities.includes("audioOpus") ? "opus" : undefined;
+      // PCM for the built-in HTML client (Opus later when the client can decode it).
       this.audio.send(
         JSON.stringify({
           type: "listen",
@@ -107,7 +107,6 @@ export class TrpUpstream {
           system: want.system,
           talkgroup: want.talkgroup,
           filters: want.filters,
-          ...(codec ? { codec } : {}),
         }),
       );
     });
