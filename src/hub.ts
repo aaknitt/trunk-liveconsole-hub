@@ -176,7 +176,7 @@ export class Hub {
     const shortName = up.shortNameForIndex(hdr.systemIndex);
     if (!shortName) return;
 
-    const wrapped = wrapAudio(up.id, frame);
+    const wrapped = wrapAudio(up.id, shortName, frame);
     for (const c of this.clients.values()) {
       if (filterMatches(c.filters, up.id, shortName, hdr.talkgroup)) {
         c.sendBinary(wrapped);

@@ -79,14 +79,17 @@ The hub **connects out** to your recorder. You do not install a plugin for this.
 
 ## If you only want to listen (client)
 
-1. Open the hub’s **Listen** page (ask the person who runs the hub for the link).
-2. Wait until the status pill says **connected**.
-3. Expand a system, tick the talkgroups you want.
-4. Click **Start audio** once (required by the browser), then leave the tab open.
+The Listen page is a **card console** like [Live Console](https://github.com/aaknitt/trunk-liveconsole):
+add cards, pick one talkgroup or a scan list, volume/pan, hold/skip on scan cards.
 
-Selected talkgroups stay requested while the page is open. Closing the tab stops your listen;
-other listeners are unaffected. The hub still uses a **single** upstream listen per recorder for
-everyone.
+1. Open the hub’s home page (ask the person who runs the hub for the link).
+2. Wait until the status pill says **Hub connected**.
+3. **Add card** — choose mode (one talkgroup / scan / priority) and pick talkgroups from the catalog.
+4. Turn **Audio on** on a card; click **Start audio** once when the banner asks (browser rule).
+5. Optional: **Layouts ▾** for compact cards and saved layouts.
+
+Closing the tab stops your listen; other listeners are unaffected. The hub still uses a **single**
+upstream listen per recorder for everyone.
 
 There is no account yet — if you can open the page, you can listen (and if you can open Admin, you
 can change recorders).
@@ -127,8 +130,10 @@ reconnects without a restart.
 ## Develop
 
 ```bash
-npm test          # unit tests
-npm run dev       # tsx watch
+npm test            # hub unit tests
+npm run build:web   # Preact listen UI → public/
+npm run dev         # hub server (serves public/)
+npm run dev:web     # Vite on :5173, proxies API/WS to :9090
 npm run build && npm start
 ```
 

@@ -83,27 +83,33 @@ export function filterMatches(
   return false;
 }
 
-/** Hub-wrapped TRP binary audio: `H` + u8 idLen + id utf8 + original frame. */
+/** Hub-wrapped TRP binary audio: `H` + u8 idLen + id + u8 sysLen + shortName + original frame. */
 export const HUB_AUDIO = 0x48;
 
-export function wrapAudio(recorderId: string, frame: Buffer): Buffer {
+export function wrapAudio(recorderId: string, system: string, frame: Buffer): Buffer {
   const id = Buffer.from(recorderId, "utf8");
-  if (id.length > 255) throw new Error("recorder id too long for audio wrap");
-  const out = Buffer.allocUnsafe(2 + id.length + frame.length);
+  const sys = Buffer.from(system, "utf8");
+  if (id.length > 255 || sys.length > 255) throw new Error("recorder id or system name too long for audio wrap");
+  const out = Buffer.allocUnsafe(3 + id.length + sys.length + frame.length);
   out[0] = HUB_AUDIO;
   out[1] = id.length;
   id.copy(out, 2);
-  frame.copy(out, 2 + id.length);
+  out[2 + id.length] = sys.length;
+  sys.copy(out, 3 + id.length);
+  frame.copy(out, 3 + id.length + sys.length);
   return out;
 }
 
-export function unwrapAudio(buf: Buffer): { recorderId: string; frame: Buffer } | null {
+export function unwrapAudio(buf: Buffer): { recorderId: string; system: string; frame: Buffer } | null {
   if (buf.length < 3 || buf[0] !== HUB_AUDIO) return null;
   const idLen = buf[1];
-  if (buf.length < 2 + idLen) return null;
+  if (buf.length < 3 + idLen) return null;
+  const sysLen = buf[2 + idLen];
+  if (buf.length < 3 + idLen + sysLen) return null;
   return {
     recorderId: buf.subarray(2, 2 + idLen).toString("utf8"),
-    frame: buf.subarray(2 + idLen),
+    system: buf.subarray(3 + idLen, 3 + idLen + sysLen).toString("utf8"),
+    frame: buf.subarray(3 + idLen + sysLen),
   };
 }
 

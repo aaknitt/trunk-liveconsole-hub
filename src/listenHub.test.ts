@@ -75,10 +75,11 @@ describe("wrapAudio / parseTrpAudioHeader", () => {
     frame.writeUInt16LE(3, 1);
     frame.writeUInt32LE(42, 3);
     frame.writeUInt32LE(101, 7);
-    const wrapped = wrapAudio("home", frame);
+    const wrapped = wrapAudio("home", "dcfd", frame);
     expect(wrapped[0]).toBe(HUB_AUDIO);
     const u = unwrapAudio(wrapped);
     expect(u?.recorderId).toBe("home");
+    expect(u?.system).toBe("dcfd");
     expect(u?.frame.equals(frame)).toBe(true);
     expect(parseTrpAudioHeader(frame)).toEqual({ systemIndex: 3, talkgroup: 101 });
   });

@@ -1,43 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Live Console Hub — listen</title>
-  <link rel="stylesheet" href="/styles.css" />
-</head>
-<body>
-  <div class="wrap">
-    <header class="app">
-      <h1>Listen</h1>
-      <span class="pill" id="conn">connecting…</span>
-      <nav>
-        <a href="/"><strong>Listen</strong></a>
-        <a href="/admin">Admin</a>
-      </nav>
-    </header>
-
-    <p class="lead">
-      Pick talkgroups from the recorders this hub is connected to. Audio plays in this browser
-      (click <strong>Start audio</strong> once — browsers require a gesture).
-    </p>
-
-    <div class="row" style="margin-bottom: 1rem">
-      <label class="field" style="flex: 1; min-width: 12rem">
-        Filter
-        <input id="find" type="search" placeholder="Name, TG number, system…" autocomplete="off" />
-      </label>
-    </div>
-
-    <div id="catalog"></div>
-    <p class="empty" id="empty">Waiting for catalog… Add a recorder under Admin if this stays empty.</p>
-
-    <div class="bar">
-      <button class="btn primary" type="button" id="audioBtn">Start audio</button>
-      <span class="pill" id="selCount">0 selected</span>
-      <span class="hint" id="playHint">Audio off until you start it.</span>
-    </div>
-  </div>
-  <script src="/client.js" type="module"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live Console Hub</title>
+    <script type="module" crossorigin src="/assets/index-DK47Lrdj.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DUNncwV2.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
 </html>
