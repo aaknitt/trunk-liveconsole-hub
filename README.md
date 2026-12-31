@@ -24,6 +24,16 @@ npm ci   # links file:../trunk-liveconsole
 npm run dev
 ```
 
+### Production host (Hetzner)
+
+Repos live as git clones under `~/src/` (not zip copies). After you push to GitHub:
+
+```bash
+~/src/trunk-liveconsole-hub/deploy.sh
+```
+
+That pulls both repos, installs, builds, and restarts the hub (systemd if passwordless sudo works, else nohup with `.env` loaded). Keep `config.json`, `data/`, and `.env` on the server only — they are gitignored.
+
 Open:
 
 | Page | URL |
