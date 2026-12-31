@@ -95,13 +95,8 @@ async function handleHttp(hub: Hub, store: HubStore, req: IncomingMessage, res: 
     }
 
     if (req.method === "GET" && path === "/api/users") {
-      requireAuthOn(hub, store, req);
-      const user = userFromRequest(store, req);
-      if (!user) {
-        json(res, 401, { error: "sign in required" });
-        return;
-      }
-      // Owners need the user list to pick "certain users"; hub admins too.
+      // Full user directory is hub-admin only — sharing uses typed emails, not a picker.
+      requireHubAdmin(hub, store, req);
       json(res, 200, {
         users: store.listUsers().map((u) => ({ id: u.id, email: u.email, name: u.name })),
       });
@@ -310,7 +305,7 @@ async function handleGrants(
       if (!user) throw new Error("sign in required");
       if (!user.hubAdmin && !hub.isOwner(recorderId, user.id)) throw new Error("forbidden");
     }
-    json(res, 200, { grants: store.grantsFor(recorderId) });
+    json(res, 200, { grants: grantsForAdmin(store, recorderId) });
     return;
   }
 
@@ -334,11 +329,24 @@ async function handleGrants(
     const grants = raw.map((g, i) => parseGrant(g, recorderId, i));
     store.setGrants(recorderId, grants);
     hub.pushCatalogs();
-    json(res, 200, { grants: store.grantsFor(recorderId) });
+    json(res, 200, { grants: grantsForAdmin(store, recorderId) });
     return;
   }
 
   res.writeHead(405).end("method not allowed\n");
+}
+
+/** Admin view: prefer emails; expand legacy userIds to emails for editing without a directory. */
+function grantsForAdmin(store: HubStore, recorderId: string): ShareGrant[] {
+  return store.grantsFor(recorderId).map((g) => {
+    if (g.audience !== "users") return { ...g, emails: [], userIds: [] };
+    const emails = new Set(g.emails.map((e) => e.trim().toLowerCase()).filter(Boolean));
+    for (const id of g.userIds) {
+      const u = store.userById(id);
+      if (u?.email) emails.add(u.email.trim().toLowerCase());
+    }
+    return { ...g, emails: [...emails].sort(), userIds: [] };
+  });
 }
 
 function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant {
@@ -359,9 +367,24 @@ function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant
         return { system, talkgroup };
       })
     : [];
+  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const emails = Array.isArray(g.emails)
+    ? [
+        ...new Set(
+          g.emails
+            .map((e) => String(e).trim().toLowerCase())
+            .filter((e) => {
+              if (!e) return false;
+              if (!emailRe.test(e)) throw new Error(`grants[${index}]: bad email "${e}"`);
+              return true;
+            }),
+        ),
+      ]
+    : [];
+  // Legacy grants may still send userIds; keep them for matching until rewritten as emails.
   const userIds = Array.isArray(g.userIds) ? g.userIds.map((u) => String(u)).filter(Boolean) : [];
-  if (audience === "users" && userIds.length === 0) {
-    throw new Error(`grants[${index}]: audience users needs userIds`);
+  if (audience === "users" && emails.length === 0 && userIds.length === 0) {
+    throw new Error(`grants[${index}]: audience "certain users" needs at least one email`);
   }
   return {
     id: typeof g.id === "string" && g.id ? g.id : randomUUID(),
@@ -369,6 +392,7 @@ function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant
     audience,
     systems,
     talkgroups,
+    emails: audience === "users" ? emails : [],
     userIds: audience === "users" ? userIds : [],
   };
 }

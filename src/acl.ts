@@ -18,28 +18,43 @@ export interface ShareGrant {
   systems: string[];
   /** Individual talkgroups (in addition to full systems). */
   talkgroups: TgRef[];
-  /** When audience === "users": hub user ids. */
+  /**
+   * When audience === "users": allowed people by email (lowercase).
+   * Works before they have ever signed in — match kicks in on first OIDC login.
+   */
+  emails: string[];
+  /**
+   * Legacy / resolved hub user ids. Still matched for old grants; new Admin UI
+   * writes emails only so we never need a hub-wide user directory.
+   */
   userIds: string[];
 }
 
 /** Who is asking — anonymous when userId is null. */
 export interface Principal {
   userId: string | null;
+  email: string | null;
   hubAdmin: boolean;
 }
 
-export const anonymousPrincipal = (): Principal => ({ userId: null, hubAdmin: false });
+export const anonymousPrincipal = (): Principal => ({ userId: null, email: null, hubAdmin: false });
 
 /** Empty systems + empty talkgroups ⇒ entire recorder. */
 export function isFullRecorder(g: ShareGrant): boolean {
   return g.systems.length === 0 && g.talkgroups.length === 0;
 }
 
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 export function grantMatchesAudience(g: ShareGrant, p: Principal): boolean {
   if (g.audience === "public") return true;
   if (!p.userId) return false;
   if (g.audience === "logged_in") return true;
-  return g.userIds.includes(p.userId);
+  if (p.userId && g.userIds.includes(p.userId)) return true;
+  const email = p.email ? normalizeEmail(p.email) : "";
+  return !!email && g.emails.some((e) => normalizeEmail(e) === email);
 }
 
 export function defaultPublicGrant(recorderId: string, id = `grant-${recorderId}-public`): ShareGrant {
@@ -49,6 +64,7 @@ export function defaultPublicGrant(recorderId: string, id = `grant-${recorderId}
     audience: "public",
     systems: [],
     talkgroups: [],
+    emails: [],
     userIds: [],
   };
 }

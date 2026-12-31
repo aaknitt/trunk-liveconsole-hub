@@ -307,7 +307,8 @@ export class HubStore {
     const rows = this.db
       .prepare(
         `SELECT id, recorder_id AS recorderId, audience, systems_json AS systems,
-                talkgroups_json AS talkgroups, user_ids_json AS userIds
+                talkgroups_json AS talkgroups, user_ids_json AS userIds,
+                emails_json AS emails
          FROM grants ORDER BY recorder_id, id`,
       )
       .all() as Array<{
@@ -317,6 +318,7 @@ export class HubStore {
       systems: string;
       talkgroups: string;
       userIds: string;
+      emails: string | null;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -324,6 +326,7 @@ export class HubStore {
       audience: r.audience as ShareGrant["audience"],
       systems: JSON.parse(r.systems) as string[],
       talkgroups: JSON.parse(r.talkgroups) as ShareGrant["talkgroups"],
+      emails: r.emails ? (JSON.parse(r.emails) as string[]) : [],
       userIds: JSON.parse(r.userIds) as string[],
     }));
   }
@@ -349,7 +352,8 @@ export class HubStore {
           recorderId,
           systems: [...g.systems],
           talkgroups: g.talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
-          userIds: [...g.userIds],
+          emails: [...(g.emails ?? [])],
+          userIds: [...(g.userIds ?? [])],
         });
       }
       const n = (
@@ -369,8 +373,8 @@ export class HubStore {
   private insertGrant(g: ShareGrant): void {
     this.db
       .prepare(
-        `INSERT INTO grants (id, recorder_id, audience, systems_json, talkgroups_json, user_ids_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO grants (id, recorder_id, audience, systems_json, talkgroups_json, user_ids_json, emails_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         g.id,
@@ -378,7 +382,8 @@ export class HubStore {
         g.audience,
         JSON.stringify(g.systems),
         JSON.stringify(g.talkgroups),
-        JSON.stringify(g.userIds),
+        JSON.stringify(g.userIds ?? []),
+        JSON.stringify(g.emails ?? []),
       );
   }
 
@@ -469,7 +474,8 @@ export class HubStore {
         audience TEXT NOT NULL,
         systems_json TEXT NOT NULL,
         talkgroups_json TEXT NOT NULL,
-        user_ids_json TEXT NOT NULL
+        user_ids_json TEXT NOT NULL,
+        emails_json TEXT NOT NULL DEFAULT '[]'
       );
       CREATE INDEX IF NOT EXISTS grants_recorder ON grants(recorder_id);
       CREATE TABLE IF NOT EXISTS presets (
@@ -480,6 +486,11 @@ export class HubStore {
         PRIMARY KEY (user_id, name)
       );
     `);
+    // Existing DBs created before email-based sharing.
+    const grantCols = this.db.prepare(`PRAGMA table_info(grants)`).all() as Array<{ name: string }>;
+    if (!grantCols.some((c) => c.name === "emails_json")) {
+      this.db.exec(`ALTER TABLE grants ADD COLUMN emails_json TEXT NOT NULL DEFAULT '[]'`);
+    }
   }
 
   private migrateFromLegacyJson(): void {
@@ -525,6 +536,7 @@ export class HubStore {
           audience: g.audience,
           systems: [...(g.systems ?? [])],
           talkgroups: (g.talkgroups ?? []).map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
+          emails: [...((g as ShareGrant).emails ?? [])],
           userIds: [...(g.userIds ?? [])],
         });
       }

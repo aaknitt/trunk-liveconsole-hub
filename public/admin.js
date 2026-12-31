@@ -16,7 +16,6 @@ const shareErr = document.getElementById("shareErr");
 const shareOk = document.getElementById("shareOk");
 
 let me = { auth: "off", user: null };
-let users = [];
 let sharingFor = null;
 let draftGrants = [];
 let lastBridgeConfig = null;
@@ -63,14 +62,6 @@ async function loadMe() {
       : me.user
         ? "Signed in. You only see instances you own. Hub admins manage connections; you can edit sharing on yours."
         : "Sign in to see your instances. Nothing is listed while signed out.";
-  }
-  if (me.auth === "oidc" && me.user) {
-    try {
-      const ur = await fetch("/api/users", { credentials: "same-origin" });
-      if (ur.ok) users = (await ur.json()).users || [];
-    } catch {
-      users = [];
-    }
   }
 }
 
@@ -192,10 +183,10 @@ async function openSharing(rec) {
     audience: g.audience,
     systems: (g.systems || []).join(", "),
     talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
-    userIds: [...(g.userIds || [])],
+    emails: (g.emails || []).join(", "),
   }));
   if (!draftGrants.length) {
-    draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", userIds: [] });
+    draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "" });
   }
   renderGrantEditor();
 }
@@ -210,24 +201,17 @@ function renderGrantEditor() {
       .map(
         (a) =>
           `<option value="${a}"${g.audience === a ? " selected" : ""}>${
-            a === "logged_in" ? "all logged-in" : a === "users" ? "certain users" : "public"
+            a === "logged_in" ? "all logged-in" : a === "users" ? "certain emails" : "public"
           }</option>`,
       )
       .join("");
-    let usersHtml = "";
-    if (g.audience === "users") {
-      usersHtml =
-        `<label class="field">Users` +
-        users
-          .map(
-            (u) =>
-              `<label style="display:block;font-weight:400"><input type="checkbox" data-gi="${i}" data-uid="${escapeHtml(u.id)}"${
-                g.userIds.includes(u.id) ? " checked" : ""
-              }/> ${escapeHtml(u.email || u.name || u.id)}</label>`,
-          )
-          .join("") +
-        `</label>`;
-    }
+    const emailsHtml =
+      g.audience === "users"
+        ? `<label class="field">Emails (comma-separated)
+        <input data-field="emails" data-i="${i}" value="${escapeHtml(g.emails)}" placeholder="friend@example.com" autocomplete="off" />
+      </label>
+      <p class="hint">They get access when they sign in with that address (Google). No need for them to exist on the hub yet — and we never show you a directory of other users.</p>`
+        : "";
     box.innerHTML = `
       <label class="field">Audience
         <select data-field="audience" data-i="${i}">${audienceOpts}</select>
@@ -238,7 +222,7 @@ function renderGrantEditor() {
       <label class="field">Talkgroups (system:number, comma-separated)
         <input data-field="talkgroups" data-i="${i}" value="${escapeHtml(g.talkgroups)}" />
       </label>
-      ${usersHtml}
+      ${emailsHtml}
       <button class="btn danger" type="button" data-remove="${i}">Remove grant</button>
     `;
     shareGrants.append(box);
@@ -251,16 +235,6 @@ function renderGrantEditor() {
       if (el.dataset.field === "audience") renderGrantEditor();
     };
   });
-  shareGrants.querySelectorAll("input[data-uid]").forEach((el) => {
-    el.onchange = () => {
-      const i = Number(el.dataset.gi);
-      const id = el.dataset.uid;
-      const set = new Set(draftGrants[i].userIds);
-      if (el.checked) set.add(id);
-      else set.delete(id);
-      draftGrants[i].userIds = [...set];
-    };
-  });
   shareGrants.querySelectorAll("button[data-remove]").forEach((el) => {
     el.onclick = () => {
       draftGrants.splice(Number(el.dataset.remove), 1);
@@ -270,7 +244,7 @@ function renderGrantEditor() {
 }
 
 document.getElementById("addGrantBtn").onclick = () => {
-  draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", userIds: [] });
+  draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "" });
   renderGrantEditor();
 };
 
@@ -295,12 +269,19 @@ document.getElementById("saveGrantsBtn").onclick = async () => {
           if (!system || !Number.isInteger(talkgroup)) throw new Error(`bad talkgroup "${pair}"`);
           return { system, talkgroup };
         });
+      const emails =
+        g.audience === "users"
+          ? g.emails
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
       return {
         ...(g.id ? { id: g.id } : {}),
         audience: g.audience,
         systems,
         talkgroups,
-        userIds: g.audience === "users" ? g.userIds : [],
+        emails,
       };
     });
     const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/grants`, {
@@ -317,7 +298,7 @@ document.getElementById("saveGrantsBtn").onclick = async () => {
       audience: g.audience,
       systems: (g.systems || []).join(", "),
       talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
-      userIds: [...(g.userIds || [])],
+      emails: (g.emails || []).join(", "),
     }));
     renderGrantEditor();
   } catch (err) {

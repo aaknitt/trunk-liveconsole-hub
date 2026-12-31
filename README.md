@@ -124,7 +124,7 @@ share rules.
 
 1. **Public** — anonymous visitors  
 2. **All logged-in users** — any authenticated hub user  
-3. **Certain users** — flat list of named users  
+3. **Certain emails** — type addresses (no hub user directory); access applies when they sign in  
 
 Each grant is an **allowlist** of systems and/or talkgroups (empty systems + empty talkgroups =
 the whole recorder). Default for a newly added instance: one **public** full-recorder grant.

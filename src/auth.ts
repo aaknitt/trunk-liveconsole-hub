@@ -49,7 +49,7 @@ export function clearSessionCookie(res: ServerResponse, secure = false): void {
 
 export function principalFromUser(user: HubUser | undefined): Principal {
   if (!user) return anonymousPrincipal();
-  return { userId: user.id, hubAdmin: user.hubAdmin };
+  return { userId: user.id, email: user.email, hubAdmin: user.hubAdmin };
 }
 
 export function userFromRequest(store: HubStore, req: IncomingMessage): HubUser | undefined {

@@ -11,9 +11,9 @@ import {
   type ShareGrant,
 } from "./acl.js";
 
-const anon: Principal = { userId: null, hubAdmin: false };
-const alice: Principal = { userId: "alice", hubAdmin: false };
-const bob: Principal = { userId: "bob", hubAdmin: false };
+const anon: Principal = { userId: null, email: null, hubAdmin: false };
+const alice: Principal = { userId: "alice", email: "alice@example.com", hubAdmin: false };
+const bob: Principal = { userId: "bob", email: "bob@example.com", hubAdmin: false };
 
 const catalogTgs = [
   { system: "county", talkgroup: 1001 },
@@ -34,15 +34,25 @@ describe("grantMatchesAudience", () => {
     expect(grantMatchesAudience(g, alice)).toBe(true);
   });
 
-  it("users requires named id", () => {
-    const g: ShareGrant = {
+  it("users matches id or email", () => {
+    const byId: ShareGrant = {
       ...defaultPublicGrant("home"),
       audience: "users",
+      emails: [],
       userIds: ["alice"],
     };
-    expect(grantMatchesAudience(g, anon)).toBe(false);
-    expect(grantMatchesAudience(g, alice)).toBe(true);
-    expect(grantMatchesAudience(g, bob)).toBe(false);
+    expect(grantMatchesAudience(byId, anon)).toBe(false);
+    expect(grantMatchesAudience(byId, alice)).toBe(true);
+    expect(grantMatchesAudience(byId, bob)).toBe(false);
+
+    const byEmail: ShareGrant = {
+      ...defaultPublicGrant("home"),
+      audience: "users",
+      emails: ["Bob@Example.com"],
+      userIds: [],
+    };
+    expect(grantMatchesAudience(byEmail, bob)).toBe(true);
+    expect(grantMatchesAudience(byEmail, alice)).toBe(false);
   });
 });
 
@@ -62,6 +72,7 @@ describe("allowedTgKeys", () => {
       audience: "public",
       systems: ["county"],
       talkgroups: [],
+      emails: [],
       userIds: [],
     };
     const a = allowedTgKeys([g], anon, "home", catalogTgs);
@@ -75,6 +86,7 @@ describe("allowedTgKeys", () => {
       audience: "public",
       systems: [],
       talkgroups: [{ system: "county", talkgroup: 1001 }],
+      emails: [],
       userIds: [],
     };
     const patches = new Map([["county", [[1001, 1002]]]]);
@@ -90,7 +102,8 @@ describe("allowedTgKeys", () => {
         audience: "public",
         systems: [],
         talkgroups: [{ system: "county", talkgroup: 1001 }],
-        userIds: [],
+        emails: [],
+      userIds: [],
       },
       {
         id: "2",
@@ -98,6 +111,7 @@ describe("allowedTgKeys", () => {
         audience: "users",
         systems: ["city"],
         talkgroups: [],
+        emails: [],
         userIds: ["alice"],
       },
     ];
@@ -139,7 +153,8 @@ describe("filterCatalog", () => {
         audience: "public",
         systems: ["county"],
         talkgroups: [],
-        userIds: [],
+        emails: [],
+      userIds: [],
       },
     ];
     const out = filterCatalog(cat, grants, anon, new Map());
@@ -158,7 +173,8 @@ describe("filterHubFilters", () => {
         audience: "public",
         systems: [],
         talkgroups: [{ system: "county", talkgroup: 1001 }],
-        userIds: [],
+        emails: [],
+      userIds: [],
       },
     ];
     const cat = new Map([["home", catalogTgs]]);
