@@ -84,7 +84,7 @@ add cards, pick one talkgroup or a scan list, volume/pan, hold/skip on scan card
    **Browse recorder** in the editor to add from another).
 4. Turn **Audio on** on a card; click **Start audio** once when the banner asks (browser rule).
 5. Optional: **Layouts ▾** for compact cards, **Active cards only** (default on — only Audio-on
-   cards get live/history/patches), and saved layouts.
+   cards get live on-air metadata; uncheck to watch idle cards too), and saved layouts.
 
 Closing the tab stops your listen; other listeners are unaffected. The hub still uses a **single**
 upstream listen per recorder for everyone.
