@@ -59,6 +59,11 @@ p.lead { color: var(--muted); margin: 0 0 1.25rem; max-width: 42rem; }
 }
 
 label.field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--muted); }
+label.check {
+  display: flex; flex-direction: row; align-items: flex-start; gap: 0.55rem;
+  font-size: 0.9rem; color: var(--text); cursor: pointer; margin: 0.35rem 0 0;
+}
+label.check input { margin-top: 0.2rem; flex: 0 0 auto; }
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.7rem;

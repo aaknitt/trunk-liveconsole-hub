@@ -77,6 +77,7 @@ async function load() {
     emptyEl.hidden = false;
     emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
     document.getElementById("formPanel").hidden = true;
+    document.getElementById("addInstanceRow").hidden = true;
     sharePanel.hidden = true;
     hideBridgeConfig();
     return;
@@ -87,6 +88,7 @@ async function load() {
     emptyEl.hidden = false;
     emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
     document.getElementById("formPanel").hidden = true;
+    document.getElementById("addInstanceRow").hidden = true;
     sharePanel.hidden = true;
     return;
   }
@@ -112,18 +114,37 @@ function selectedMode() {
 
 function syncModeFields() {
   const bridge = selectedMode() === "bridge";
+  const editing = !!editId.value;
   document.getElementById("pullFields").hidden = bridge;
   document.getElementById("bridgeFields").hidden = !bridge;
   document.getElementById("address").required = !bridge;
+  // Rotate only makes sense when editing an existing bridge instance.
+  document.getElementById("rotateBridgeRow").hidden = !(bridge && editing);
+  document.getElementById("bridgeAddHint").hidden = bridge && editing;
   modeHint.textContent = MODE_HINTS[selectedMode()];
 }
 
 modeEl.addEventListener("change", syncModeFields);
 
+function showFormPanel() {
+  document.getElementById("formPanel").hidden = false;
+  document.getElementById("addInstanceRow").hidden = true;
+  document.getElementById("formPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function hideFormPanel() {
+  clearForm();
+  document.getElementById("formPanel").hidden = true;
+  document.getElementById("addInstanceRow").hidden = !canManageConnection();
+  showErr("");
+}
+
 function render(recorders) {
   listEl.innerHTML = "";
   emptyEl.hidden = recorders.length > 0;
-  document.getElementById("formPanel").hidden = !canManageConnection();
+  const formOpen = !document.getElementById("formPanel").hidden;
+  document.getElementById("addInstanceRow").hidden = !canManageConnection() || formOpen;
+  if (!canManageConnection()) document.getElementById("formPanel").hidden = true;
   for (const rec of recorders) {
     const li = document.createElement("li");
     const meta = document.createElement("div");
@@ -870,7 +891,6 @@ function startEdit(rec) {
   editId.value = rec.id;
   formTitle.textContent = `Edit “${rec.label}”`;
   saveBtn.textContent = "Save changes";
-  cancelBtn.hidden = false;
   document.getElementById("label").value = rec.label;
   modeEl.value = rec.mode === "bridge" ? "bridge" : "pull";
   syncModeFields();
@@ -882,15 +902,16 @@ function startEdit(rec) {
     ? "A token is already saved. Leave blank to keep it, or paste a new trp_… secret to replace it."
     : "In TRP: Setup → Access → View user → New token. Recommended whenever TRP is reachable beyond your LAN.";
   showErr("");
+  showFormPanel();
 }
 
 function clearForm() {
   editId.value = "";
   formTitle.textContent = "Add Trunk Recorder Pro";
   saveBtn.textContent = "Add instance";
-  cancelBtn.hidden = true;
   form.reset();
   modeEl.value = "pull";
+  document.getElementById("rotateBridgeToken").checked = false;
   syncModeFields();
   document.getElementById("tokenHint").textContent =
     "In TRP: Setup → Access → turn Sign-in on → create a View user → New token. Paste the trp_… secret. Recommended whenever TRP is exposed beyond your LAN. When editing, leave blank to keep the existing token.";
@@ -956,10 +977,13 @@ document.getElementById("bridgeCopyBtn").onclick = async () => {
 
 document.getElementById("bridgeHideBtn").onclick = () => hideBridgeConfig();
 
-cancelBtn.onclick = () => {
+document.getElementById("showAddBtn").onclick = () => {
   clearForm();
   showErr("");
+  showFormPanel();
 };
+
+cancelBtn.onclick = () => hideFormPanel();
 
 form.onsubmit = async (e) => {
   e.preventDefault();
@@ -989,6 +1013,7 @@ form.onsubmit = async (e) => {
     await load();
     await loadSharing().catch(() => {});
     if (data.bridge?.config) {
+      hideFormPanel();
       showBridgeConfig(data.bridge.config, label);
       showOk(
         editing
@@ -997,7 +1022,7 @@ form.onsubmit = async (e) => {
       );
     } else {
       hideBridgeConfig();
-      clearForm();
+      hideFormPanel();
       showOk(editing ? "Saved." : "Added — watch for “connected” above.");
     }
   } catch (err) {
