@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
-import { defaultPublicGrant, type ShareGrant } from "./acl.js";
+import { defaultPublicGrant, normalizeEmail, type ShareGrant, type TgRef } from "./acl.js";
 import { parseRecorder, type RecorderConfig } from "./config.js";
 import { resolveHubStorePath } from "./paths.js";
 
@@ -27,6 +27,21 @@ export interface UserPreset {
   layout: unknown;
   saved: number;
 }
+
+export interface ShareInvite {
+  token: string;
+  recorderId: string;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  claimedAt: number | null;
+  claimedBy: string | null;
+  revokedAt: number | null;
+  systems: string[];
+  talkgroups: TgRef[];
+}
+
+export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface LegacyStoreData {
   version?: number;
@@ -436,6 +451,218 @@ export class HubStore {
     return info.changes > 0;
   }
 
+  // ── single-use invites ───────────────────────────────────────────────────
+
+  createInvite(opts: {
+    recorderId: string;
+    createdBy: string;
+    systems?: string[];
+    talkgroups?: TgRef[];
+    ttlMs?: number;
+  }): ShareInvite {
+    const token = randomBytes(24).toString("base64url");
+    const createdAt = Date.now();
+    const expiresAt = createdAt + (opts.ttlMs ?? INVITE_TTL_MS);
+    const systems = [...(opts.systems ?? [])];
+    const talkgroups = (opts.talkgroups ?? []).map((t) => ({
+      system: t.system,
+      talkgroup: t.talkgroup,
+    }));
+    this.db
+      .prepare(
+        `INSERT INTO invites (
+           token, recorder_id, created_by, created_at, expires_at,
+           claimed_at, claimed_by, revoked_at, systems_json, talkgroups_json
+         ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+      )
+      .run(
+        token,
+        opts.recorderId,
+        opts.createdBy,
+        createdAt,
+        expiresAt,
+        JSON.stringify(systems),
+        JSON.stringify(talkgroups),
+      );
+    return {
+      token,
+      recorderId: opts.recorderId,
+      createdBy: opts.createdBy,
+      createdAt,
+      expiresAt,
+      claimedAt: null,
+      claimedBy: null,
+      revokedAt: null,
+      systems,
+      talkgroups,
+    };
+  }
+
+  getInvite(token: string): ShareInvite | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT token, recorder_id AS recorderId, created_by AS createdBy,
+                created_at AS createdAt, expires_at AS expiresAt,
+                claimed_at AS claimedAt, claimed_by AS claimedBy, revoked_at AS revokedAt,
+                systems_json AS systems, talkgroups_json AS talkgroups
+         FROM invites WHERE token = ?`,
+      )
+      .get(token) as
+      | {
+          token: string;
+          recorderId: string;
+          createdBy: string;
+          createdAt: number;
+          expiresAt: number;
+          claimedAt: number | null;
+          claimedBy: string | null;
+          revokedAt: number | null;
+          systems: string;
+          talkgroups: string;
+        }
+      | undefined;
+    return row ? this.mapInvite(row) : undefined;
+  }
+
+  listInvites(recorderId: string): ShareInvite[] {
+    const rows = this.db
+      .prepare(
+        `SELECT token, recorder_id AS recorderId, created_by AS createdBy,
+                created_at AS createdAt, expires_at AS expiresAt,
+                claimed_at AS claimedAt, claimed_by AS claimedBy, revoked_at AS revokedAt,
+                systems_json AS systems, talkgroups_json AS talkgroups
+         FROM invites WHERE recorder_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(recorderId) as Array<{
+      token: string;
+      recorderId: string;
+      createdBy: string;
+      createdAt: number;
+      expiresAt: number;
+      claimedAt: number | null;
+      claimedBy: string | null;
+      revokedAt: number | null;
+      systems: string;
+      talkgroups: string;
+    }>;
+    return rows.map((r) => this.mapInvite(r));
+  }
+
+  /**
+   * Burn a single-use invite and attach a users grant for the claimer's email.
+   * Throws with a short message on invalid / expired / already claimed / revoked.
+   */
+  claimInvite(token: string, user: HubUser): ShareInvite {
+    const email = normalizeEmail(user.email);
+    if (!email) throw new Error("invite requires a signed-in user with an email");
+
+    const claim = this.db.transaction(() => {
+      const inv = this.getInvite(token);
+      if (!inv) throw new Error("invite not found");
+      if (inv.revokedAt) throw new Error("invite revoked");
+      if (inv.claimedAt) throw new Error("invite already used");
+      if (inv.expiresAt <= Date.now()) throw new Error("invite expired");
+
+      this.addEmailToUsersGrant(inv.recorderId, email, inv.systems, inv.talkgroups);
+      const claimedAt = Date.now();
+      const info = this.db
+        .prepare(
+          `UPDATE invites SET claimed_at = ?, claimed_by = ?
+           WHERE token = ? AND claimed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+        )
+        .run(claimedAt, user.id, token, claimedAt);
+      if (info.changes !== 1) throw new Error("invite already used");
+      const after = this.getInvite(token);
+      if (!after?.claimedAt) throw new Error("invite already used");
+      return after;
+    });
+    return claim();
+  }
+
+  /** Owner (or hub admin) may revoke a pending invite. */
+  revokeInvite(token: string, actor: { id: string; hubAdmin: boolean }, recorderOwnerId?: string | null): boolean {
+    const inv = this.getInvite(token);
+    if (!inv) return false;
+    if (inv.claimedAt || inv.revokedAt) return false;
+    const allowed =
+      actor.hubAdmin || inv.createdBy === actor.id || (recorderOwnerId != null && recorderOwnerId === actor.id);
+    if (!allowed) throw new Error("forbidden");
+    const info = this.db
+      .prepare(`UPDATE invites SET revoked_at = ? WHERE token = ? AND claimed_at IS NULL AND revoked_at IS NULL`)
+      .run(Date.now(), token);
+    return info.changes > 0;
+  }
+
+  private mapInvite(row: {
+    token: string;
+    recorderId: string;
+    createdBy: string;
+    createdAt: number;
+    expiresAt: number;
+    claimedAt: number | null;
+    claimedBy: string | null;
+    revokedAt: number | null;
+    systems: string;
+    talkgroups: string;
+  }): ShareInvite {
+    return {
+      token: row.token,
+      recorderId: row.recorderId,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      claimedAt: row.claimedAt,
+      claimedBy: row.claimedBy,
+      revokedAt: row.revokedAt,
+      systems: JSON.parse(row.systems) as string[],
+      talkgroups: JSON.parse(row.talkgroups) as TgRef[],
+    };
+  }
+
+  /** Merge email into an existing users grant with the same scope, or create one. */
+  private addEmailToUsersGrant(
+    recorderId: string,
+    email: string,
+    systems: string[],
+    talkgroups: TgRef[],
+  ): void {
+    const scopeKey = (g: ShareGrant) =>
+      `${JSON.stringify([...g.systems].sort())}|${JSON.stringify(
+        g.talkgroups
+          .map((t) => ({ system: t.system, talkgroup: t.talkgroup }))
+          .sort((a, b) => a.system.localeCompare(b.system) || a.talkgroup - b.talkgroup),
+      )}`;
+    const want = scopeKey({
+      id: "",
+      recorderId,
+      audience: "users",
+      systems,
+      talkgroups,
+      emails: [],
+      userIds: [],
+    });
+    const grants = this.grantsFor(recorderId);
+    const match = grants.find((g) => g.audience === "users" && scopeKey(g) === want);
+    if (match) {
+      if (!match.emails.some((e) => normalizeEmail(e) === email)) {
+        match.emails = [...match.emails, email];
+      }
+      this.setGrants(recorderId, grants);
+      return;
+    }
+    grants.push({
+      id: randomUUID(),
+      recorderId,
+      audience: "users",
+      systems: [...systems],
+      talkgroups: talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
+      emails: [email],
+      userIds: [],
+    });
+    this.setGrants(recorderId, grants);
+  }
+
   // ── schema + legacy migration ────────────────────────────────────────────
 
   private migrateSchema(): void {
@@ -485,6 +712,19 @@ export class HubStore {
         saved INTEGER NOT NULL,
         PRIMARY KEY (user_id, name)
       );
+      CREATE TABLE IF NOT EXISTS invites (
+        token TEXT PRIMARY KEY,
+        recorder_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        claimed_by TEXT,
+        revoked_at INTEGER,
+        systems_json TEXT NOT NULL DEFAULT '[]',
+        talkgroups_json TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS invites_recorder ON invites(recorder_id);
     `);
     // Existing DBs created before email-based sharing.
     const grantCols = this.db.prepare(`PRAGMA table_info(grants)`).all() as Array<{ name: string }>;

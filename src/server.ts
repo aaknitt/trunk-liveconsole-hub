@@ -60,6 +60,7 @@ export function startServer(hub: Hub, host: string, port: number) {
     console.log(`  listen:  /`);
     console.log(`  admin:   /admin`);
     console.log(`  bridge:  /bridge`);
+    console.log(`  invite:  /invite/:token`);
     console.log(`  health:  /health`);
     console.log(`  auth:    ${hub.config.auth}`);
   });
@@ -133,9 +134,33 @@ async function handleHttp(hub: Hub, store: HubStore, req: IncomingMessage, res: 
         await handleGrants(hub, store, req, res, decodeURIComponent(grantsPath[1]));
         return;
       }
+      const inviteDel = /^\/api\/recorders\/([^/]+)\/invites\/([^/]+)$/.exec(path);
+      if (inviteDel) {
+        await handleRecorderInvite(
+          hub,
+          store,
+          req,
+          res,
+          decodeURIComponent(inviteDel[1]),
+          decodeURIComponent(inviteDel[2]),
+        );
+        return;
+      }
+      const invitesPath = /^\/api\/recorders\/([^/]+)\/invites$/.exec(path);
+      if (invitesPath) {
+        await handleRecorderInvites(hub, store, req, res, decodeURIComponent(invitesPath[1]));
+        return;
+      }
       await handleRecordersApi(hub, store, req, res, path);
       return;
     }
+
+    const inviteClaim = /^\/invite\/([^/]+)$/.exec(path);
+    if (inviteClaim && req.method === "GET") {
+      await handleInviteClaim(hub, store, req, res, decodeURIComponent(inviteClaim[1]));
+      return;
+    }
+
     if (req.method === "GET") {
       serveStatic(res, path);
       return;
@@ -284,6 +309,210 @@ async function handlePresets(
   }
 
   res.writeHead(405).end("method not allowed\n");
+}
+
+function requireOwnerOrAdmin(hub: Hub, store: HubStore, req: IncomingMessage, recorderId: string) {
+  if (!hub.aclEnabled) return userFromRequest(store, req) ?? null;
+  const user = userFromRequest(store, req);
+  if (!user) throw new Error("sign in required");
+  if (hub.isOwner(recorderId, user.id) || user.hubAdmin) return user;
+  const rec = hub.config.recorders.find((r) => r.id === recorderId);
+  if (user.hubAdmin && rec && !rec.ownerId) {
+    hub.upsertRecorder({ ...rec, ownerId: user.id });
+    return user;
+  }
+  throw new Error("forbidden");
+}
+
+function publicOrigin(req: IncomingMessage, hub: Hub): string {
+  const fromOidc = hub.config.oidc?.redirectUri?.trim();
+  if (fromOidc) {
+    try {
+      return new URL(fromOidc).origin;
+    } catch {
+      /* fall through */
+    }
+  }
+  const host = req.headers.host ?? "localhost";
+  const fwd = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
+  const proto = fwd || "http";
+  return `${proto}://${host}`;
+}
+
+function invitePublic(inv: {
+  token: string;
+  recorderId: string;
+  createdAt: number;
+  expiresAt: number;
+  claimedAt: number | null;
+  claimedBy: string | null;
+  revokedAt: number | null;
+}, req: IncomingMessage, hub: Hub) {
+  const pending = !inv.claimedAt && !inv.revokedAt && inv.expiresAt > Date.now();
+  return {
+    token: inv.token,
+    recorderId: inv.recorderId,
+    url: `${publicOrigin(req, hub)}/invite/${inv.token}`,
+    createdAt: inv.createdAt,
+    expiresAt: inv.expiresAt,
+    claimedAt: inv.claimedAt,
+    claimedBy: inv.claimedBy,
+    revokedAt: inv.revokedAt,
+    pending,
+    status: inv.revokedAt
+      ? "revoked"
+      : inv.claimedAt
+        ? "claimed"
+        : inv.expiresAt <= Date.now()
+          ? "expired"
+          : "pending",
+  };
+}
+
+async function handleRecorderInvites(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  recorderId: string,
+): Promise<void> {
+  if (!hub.config.recorders.some((r) => r.id === recorderId)) {
+    json(res, 404, { error: "recorder not found" });
+    return;
+  }
+  if (!hub.aclEnabled) {
+    json(res, 400, { error: "invites require auth (oidc)" });
+    return;
+  }
+
+  if (req.method === "GET") {
+    requireOwnerOrAdmin(hub, store, req, recorderId);
+    json(res, 200, {
+      invites: store.listInvites(recorderId).map((i) => invitePublic(i, req, hub)),
+    });
+    return;
+  }
+
+  if (req.method === "POST") {
+    const user = requireOwnerOrAdmin(hub, store, req, recorderId);
+    if (!user) throw new Error("sign in required");
+    const inv = store.createInvite({ recorderId, createdBy: user.id });
+    json(res, 201, { invite: invitePublic(inv, req, hub) });
+    return;
+  }
+
+  res.writeHead(405).end("method not allowed\n");
+}
+
+async function handleRecorderInvite(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  recorderId: string,
+  token: string,
+): Promise<void> {
+  if (!hub.config.recorders.some((r) => r.id === recorderId)) {
+    json(res, 404, { error: "recorder not found" });
+    return;
+  }
+  if (!hub.aclEnabled) {
+    json(res, 400, { error: "invites require auth (oidc)" });
+    return;
+  }
+  if (req.method !== "DELETE") {
+    res.writeHead(405).end("method not allowed\n");
+    return;
+  }
+  const user = requireOwnerOrAdmin(hub, store, req, recorderId);
+  if (!user) throw new Error("sign in required");
+  const inv = store.getInvite(token);
+  if (!inv || inv.recorderId !== recorderId) {
+    json(res, 404, { error: "invite not found" });
+    return;
+  }
+  const rec = hub.config.recorders.find((r) => r.id === recorderId);
+  const ok = store.revokeInvite(token, user, rec?.ownerId);
+  if (!ok) {
+    json(res, 400, { error: "invite cannot be revoked" });
+    return;
+  }
+  json(res, 200, { ok: true });
+}
+
+function inviteErrorPage(title: string, body: string): string {
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${title}</title>
+<link rel="stylesheet" href="/styles.css"/></head>
+<body><div class="wrap">
+<header class="app"><h1>Live Console Hub</h1><nav><a href="/">Listen</a></nav></header>
+<p class="lead">${body}</p>
+<p><a class="btn primary" href="/">Go to Listen</a></p>
+</div></body></html>`;
+}
+
+async function handleInviteClaim(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  token: string,
+): Promise<void> {
+  if (!hub.aclEnabled) {
+    res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end(
+      inviteErrorPage("Invites unavailable", "This hub is not using sign-in; invite links are disabled."),
+    );
+    return;
+  }
+
+  const inv = store.getInvite(token);
+  if (!inv || inv.revokedAt || inv.expiresAt <= Date.now()) {
+    res.writeHead(410, { "content-type": "text/html; charset=utf-8" }).end(
+      inviteErrorPage("Invite unavailable", "This invite link is invalid, expired, or was revoked."),
+    );
+    return;
+  }
+  if (inv.claimedAt) {
+    res.writeHead(410, { "content-type": "text/html; charset=utf-8" }).end(
+      inviteErrorPage("Invite already used", "This single-use invite has already been claimed."),
+    );
+    return;
+  }
+  if (!hub.config.recorders.some((r) => r.id === inv.recorderId)) {
+    res.writeHead(404, { "content-type": "text/html; charset=utf-8" }).end(
+      inviteErrorPage("Invite unavailable", "This invite link is no longer valid."),
+    );
+    return;
+  }
+
+  const user = userFromRequest(store, req);
+  if (!user) {
+    const next = `/invite/${encodeURIComponent(token)}`;
+    res.writeHead(302, { Location: `/auth/login?next=${encodeURIComponent(next)}` }).end();
+    return;
+  }
+
+  try {
+    store.claimInvite(token, user);
+    hub.pushCatalogs();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const nice =
+      msg === "invite already used"
+        ? "This single-use invite has already been claimed."
+        : msg === "invite expired"
+          ? "This invite link has expired."
+          : msg === "invite revoked"
+            ? "This invite link was revoked."
+            : "This invite link is no longer valid.";
+    res.writeHead(410, { "content-type": "text/html; charset=utf-8" }).end(
+      inviteErrorPage("Invite unavailable", nice),
+    );
+    return;
+  }
+
+  res.writeHead(302, { Location: "/" }).end();
 }
 
 async function handleGrants(

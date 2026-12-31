@@ -136,4 +136,37 @@ describe("HubStore", () => {
     expect(s.userByEmail("a@x.com")?.hubAdmin).toBe(true);
     expect(s.grantsFor("home")).toHaveLength(1);
   });
+
+  it("single-use invite claims once then rejects", () => {
+    const s = tempStore();
+    s.ensureDefaultGrant("home");
+    const owner = s.upsertOidcUser({
+      sub: "owner",
+      email: "owner@x.com",
+      adminEmails: [],
+    });
+    const guest = s.upsertOidcUser({
+      sub: "guest",
+      email: "guest@x.com",
+      adminEmails: [],
+    });
+    const inv = s.createInvite({ recorderId: "home", createdBy: owner.id });
+    const claimed = s.claimInvite(inv.token, guest);
+    expect(claimed.claimedBy).toBe(guest.id);
+    const usersGrant = s.grantsFor("home").find((g) => g.audience === "users");
+    expect(usersGrant?.emails).toContain("guest@x.com");
+    expect(() => s.claimInvite(inv.token, guest)).toThrow(/already used/);
+  });
+
+  it("rejects expired and revoked invites", () => {
+    const s = tempStore();
+    s.ensureDefaultGrant("home");
+    const owner = s.upsertOidcUser({ sub: "o", email: "o@x.com", adminEmails: [] });
+    const guest = s.upsertOidcUser({ sub: "g", email: "g@x.com", adminEmails: [] });
+    const expired = s.createInvite({ recorderId: "home", createdBy: owner.id, ttlMs: -1 });
+    expect(() => s.claimInvite(expired.token, guest)).toThrow(/expired/);
+    const pending = s.createInvite({ recorderId: "home", createdBy: owner.id });
+    expect(s.revokeInvite(pending.token, owner, owner.id)).toBe(true);
+    expect(() => s.claimInvite(pending.token, guest)).toThrow(/revoked/);
+  });
 });

@@ -172,6 +172,7 @@ async function openSharing(rec) {
   shareTitle.textContent = `Sharing — ${rec.label}`;
   showShareErr("");
   showShareOk("");
+  document.getElementById("inviteCreated").hidden = true;
   const r = await fetch(`/api/recorders/${encodeURIComponent(rec.id)}/grants`, { credentials: "same-origin" });
   const data = await r.json();
   if (!r.ok) {
@@ -189,7 +190,112 @@ async function openSharing(rec) {
     draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "" });
   }
   renderGrantEditor();
+  await loadInvites();
 }
+
+async function loadInvites() {
+  const listElInv = document.getElementById("inviteList");
+  const emptyInv = document.getElementById("inviteEmpty");
+  listElInv.innerHTML = "";
+  if (!sharingFor || me.auth !== "oidc") {
+    emptyInv.hidden = true;
+    return;
+  }
+  try {
+    const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/invites`, {
+      credentials: "same-origin",
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    const invites = data.invites || [];
+    emptyInv.hidden = invites.length > 0;
+    for (const inv of invites) {
+      const li = document.createElement("li");
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const when = new Date(inv.expiresAt).toLocaleString();
+      meta.innerHTML = `<strong>${escapeHtml(inv.status)}</strong><span>${escapeHtml(inv.token.slice(0, 8))}… · expires ${escapeHtml(when)}</span>`;
+      const actions = document.createElement("div");
+      actions.className = "row";
+      if (inv.pending) {
+        const copy = document.createElement("button");
+        copy.className = "btn";
+        copy.type = "button";
+        copy.textContent = "Copy";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(inv.url);
+            showShareOk("Invite link copied.");
+          } catch {
+            showShareErr("Could not copy — select the URL from Create instead.");
+          }
+        };
+        const rev = document.createElement("button");
+        rev.className = "btn danger";
+        rev.type = "button";
+        rev.textContent = "Revoke";
+        rev.onclick = () => revokeInvite(inv.token);
+        actions.append(copy, rev);
+      }
+      li.append(meta, actions);
+      listElInv.append(li);
+    }
+  } catch (err) {
+    showShareErr(err.message || String(err));
+  }
+}
+
+async function revokeInvite(token) {
+  if (!sharingFor) return;
+  showShareErr("");
+  try {
+    const r = await fetch(
+      `/api/recorders/${encodeURIComponent(sharingFor.id)}/invites/${encodeURIComponent(token)}`,
+      { method: "DELETE", credentials: "same-origin" },
+    );
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    showShareOk("Invite revoked.");
+    document.getElementById("inviteCreated").hidden = true;
+    await loadInvites();
+  } catch (err) {
+    showShareErr(err.message || String(err));
+  }
+}
+
+document.getElementById("createInviteBtn").onclick = async () => {
+  if (!sharingFor) return;
+  showShareErr("");
+  showShareOk("");
+  try {
+    const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/invites`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    const url = data.invite?.url || "";
+    document.getElementById("inviteUrlOut").value = url;
+    document.getElementById("inviteCreated").hidden = false;
+    showShareOk("Invite created — single-use · expires in 7 days.");
+    await loadInvites();
+  } catch (err) {
+    showShareErr(err.message || String(err));
+  }
+};
+
+document.getElementById("inviteCopyBtn").onclick = async () => {
+  const url = document.getElementById("inviteUrlOut").value;
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    showShareOk("Invite link copied.");
+  } catch {
+    showShareErr("Could not copy — select the URL field and copy manually.");
+  }
+};
 
 function renderGrantEditor() {
   shareGrants.innerHTML = "";
