@@ -8,6 +8,19 @@ const web = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [preact()],
   root: web,
+  resolve: {
+    alias: [
+      {
+        find: /^trunk-liveconsole\/styles\.css$/,
+        replacement: resolve(web, "../../trunk-liveconsole/src/styles.css"),
+      },
+      {
+        find: /^trunk-liveconsole$/,
+        replacement: resolve(web, "../../trunk-liveconsole/src/index.ts"),
+      },
+    ],
+    dedupe: ["preact"],
+  },
   server: {
     port: 5173,
     proxy: {

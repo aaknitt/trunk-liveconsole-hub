@@ -4,8 +4,22 @@ import { readFileSync, existsSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
+import { type Audience, type ShareGrant } from "./acl.js";
+import {
+  clearSessionCookie,
+  oidcExchangeCode,
+  parseCookies,
+  principalFromUser,
+  SESSION_COOKIE,
+  setSessionCookie,
+  signState,
+  userFromRequest,
+  verifyState,
+} from "./auth.js";
+import { BRIDGE_API, newBridgeToken, parseBridgeJson } from "./bridgeProtocol.js";
+import { bridgePlaceholderUrl, type RecorderConfig } from "./config.js";
 import type { Hub } from "./hub.js";
-import type { RecorderConfig } from "./config.js";
+import type { HubStore } from "./store.js";
 import { recorderWsUrl, slugId } from "./urls.js";
 
 const PUBLIC = join(fileURLToPath(new URL(".", import.meta.url)), "..", "public");
@@ -21,22 +35,39 @@ const MIME: Record<string, string> = {
 
 export function startServer(hub: Hub, host: string, port: number) {
   const server = createServer((req, res) => {
-    void handleHttp(hub, req, res);
+    void handleHttp(hub, hub.store, req, res);
   });
-  const wss = new WebSocketServer({ server, path: "/ws" });
-  wss.on("connection", (ws) => attachClient(hub, ws));
+  const wss = new WebSocketServer({ noServer: true });
+  const bridgeWss = new WebSocketServer({ noServer: true });
+  wss.on("connection", (ws, req) => attachClient(hub, hub.store, ws, req));
+  bridgeWss.on("connection", (ws) => attachBridge(hub, ws));
+
+  server.on("upgrade", (req, socket, head) => {
+    const path = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`).pathname;
+    if (path === "/ws") {
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+      return;
+    }
+    if (path === "/bridge") {
+      bridgeWss.handleUpgrade(req, socket, head, (ws) => bridgeWss.emit("connection", ws, req));
+      return;
+    }
+    socket.destroy();
+  });
 
   server.listen(port, host, () => {
     console.log(`liveconsole-hub  http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}/`);
     console.log(`  listen:  /`);
     console.log(`  admin:   /admin`);
+    console.log(`  bridge:  /bridge`);
     console.log(`  health:  /health`);
+    console.log(`  auth:    ${hub.config.auth}`);
   });
 
-  return { server, wss };
+  return { server, wss, bridgeWss };
 }
 
-async function handleHttp(hub: Hub, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleHttp(hub: Hub, store: HubStore, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
   const path = url.pathname;
 
@@ -45,12 +76,68 @@ async function handleHttp(hub: Hub, req: IncomingMessage, res: ServerResponse): 
       json(res, 200, hub.health());
       return;
     }
-    if (req.method === "GET" && path === "/catalog") {
-      json(res, 200, { version: hub.health().catalogVersion, ...hub.getCatalog() });
+
+    if (path.startsWith("/auth/")) {
+      await handleAuth(hub, store, req, res, path, url);
       return;
     }
+
+    if (req.method === "GET" && path === "/api/me") {
+      const user = userFromRequest(store, req);
+      json(res, 200, {
+        auth: hub.config.auth,
+        user: user
+          ? { id: user.id, email: user.email, name: user.name, hubAdmin: user.hubAdmin }
+          : null,
+      });
+      return;
+    }
+
+    if (req.method === "GET" && path === "/api/users") {
+      requireAuthOn(hub, store, req);
+      const user = userFromRequest(store, req);
+      if (!user) {
+        json(res, 401, { error: "sign in required" });
+        return;
+      }
+      // Owners need the user list to pick "certain users"; hub admins too.
+      json(res, 200, {
+        users: store.listUsers().map((u) => ({ id: u.id, email: u.email, name: u.name })),
+      });
+      return;
+    }
+
+    if (path.startsWith("/api/me/presets")) {
+      await handlePresets(hub, store, req, res, path);
+      return;
+    }
+
+    if (req.method === "GET" && path === "/catalog") {
+      const principal = principalFromUser(userFromRequest(store, req));
+      json(res, 200, { version: hub.health().catalogVersion, ...hub.catalogFor(principal) });
+      return;
+    }
+
     if (path === "/api/recorders" || path.startsWith("/api/recorders/")) {
-      await handleRecordersApi(hub, req, res, path);
+      const callProxy = /^\/api\/recorders\/([^/]+)\/calls\/(.+)\.(wav|m4a|json)$/.exec(path);
+      if (callProxy && req.method === "GET") {
+        const principal = principalFromUser(userFromRequest(store, req));
+        // Path doesn't encode system/tg; allow if the user has any access on that recorder.
+        const recId = decodeURIComponent(callProxy[1]);
+        const cat = hub.catalogFor(principal);
+        if (hub.aclEnabled && !cat.recorders.some((r) => r.id === recId)) {
+          json(res, 403, { error: "not allowed" });
+          return;
+        }
+        await proxyCallFile(hub, recId, callProxy[2].split("/").map(decodeURIComponent).join("/"), callProxy[3], res);
+        return;
+      }
+      const grantsPath = /^\/api\/recorders\/([^/]+)\/grants$/.exec(path);
+      if (grantsPath) {
+        await handleGrants(hub, store, req, res, decodeURIComponent(grantsPath[1]));
+        return;
+      }
+      await handleRecordersApi(hub, store, req, res, path);
       return;
     }
     if (req.method === "GET") {
@@ -60,21 +147,268 @@ async function handleHttp(hub: Hub, req: IncomingMessage, res: ServerResponse): 
     res.writeHead(405).end("method not allowed\n");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    json(res, 400, { error: msg });
+    const status = msg === "sign in required" || msg === "forbidden" ? (msg === "forbidden" ? 403 : 401) : 400;
+    json(res, status, { error: msg });
   }
 }
 
-async function handleRecordersApi(hub: Hub, req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+function requireAuthOn(hub: Hub, store: HubStore, req: IncomingMessage) {
+  if (!hub.aclEnabled) return;
+  if (!userFromRequest(store, req)) throw new Error("sign in required");
+}
+
+function requireHubAdmin(hub: Hub, store: HubStore, req: IncomingMessage) {
+  if (!hub.aclEnabled) return; // open LAN: anyone may administer
+  const user = userFromRequest(store, req);
+  if (!user) throw new Error("sign in required");
+  if (!user.hubAdmin) throw new Error("forbidden");
+}
+
+async function handleAuth(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  url: URL,
+): Promise<void> {
+  if (hub.config.auth !== "oidc" || !hub.config.oidc) {
+    if (req.method === "GET" && path === "/auth/login") {
+      res.writeHead(302, { Location: "/" }).end();
+      return;
+    }
+    json(res, 400, { error: "auth is off" });
+    return;
+  }
+  const oidc = hub.config.oidc;
+
+  if (req.method === "GET" && path === "/auth/login") {
+    const next = url.searchParams.get("next") || "/";
+    const state = signState(store.sessionSecret, { next, t: String(Date.now()) });
+    const authorize =
+      oidc.authorizeUrl ||
+      (oidc.issuer.includes("accounts.google.com")
+        ? "https://accounts.google.com/o/oauth2/v2/auth"
+        : oidc.issuer.replace(/\/$/, "") + "/authorize");
+    const dest = new URL(authorize);
+    dest.searchParams.set("client_id", oidc.clientId);
+    dest.searchParams.set("redirect_uri", oidc.redirectUri);
+    dest.searchParams.set("response_type", "code");
+    dest.searchParams.set("scope", oidc.scopes ?? "openid email profile");
+    dest.searchParams.set("state", state);
+    // Google: stable refresh-capable consent; harmless for other IdPs that ignore it.
+    if (oidc.issuer.includes("accounts.google.com")) {
+      dest.searchParams.set("access_type", "online");
+      dest.searchParams.set("include_granted_scopes", "true");
+      dest.searchParams.set("prompt", "select_account");
+    }
+    res.writeHead(302, { Location: dest.toString() }).end();
+    return;
+  }
+
+  if (req.method === "GET" && path === "/auth/callback") {
+    const code = url.searchParams.get("code");
+    const state = url.searchParams.get("state") || "";
+    const parsed = verifyState(store.sessionSecret, state);
+    if (!code || !parsed) {
+      json(res, 400, { error: "invalid OIDC callback" });
+      return;
+    }
+    const profile = await oidcExchangeCode(oidc, code);
+    const user = store.upsertOidcUser({
+      sub: profile.sub,
+      email: profile.email,
+      name: profile.name,
+      adminEmails: hub.config.admins,
+    });
+    const sid = store.createSession(user.id);
+    const secure = oidc.redirectUri.startsWith("https:");
+    setSessionCookie(res, sid, { secure });
+    const next = parsed.next && parsed.next.startsWith("/") ? parsed.next : "/";
+    res.writeHead(302, { Location: next }).end();
+    return;
+  }
+
+  if ((req.method === "POST" || req.method === "GET") && path === "/auth/logout") {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[SESSION_COOKIE]) store.destroySession(cookies[SESSION_COOKIE]);
+    const secure = !!hub.config.oidc?.redirectUri.startsWith("https:");
+    clearSessionCookie(res, secure);
+    if (req.method === "GET") {
+      res.writeHead(302, { Location: "/" }).end();
+      return;
+    }
+    json(res, 200, { ok: true });
+    return;
+  }
+
+  res.writeHead(404).end("not found\n");
+}
+
+async function handlePresets(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<void> {
+  if (!hub.aclEnabled) {
+    json(res, 400, { error: "presets sync requires auth" });
+    return;
+  }
+  const user = userFromRequest(store, req);
+  if (!user) {
+    json(res, 401, { error: "sign in required" });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/api/me/presets") {
+    json(res, 200, { presets: store.listPresets(user.id) });
+    return;
+  }
+
+  if (req.method === "PUT" && path === "/api/me/presets") {
+    const body = await readJson(req);
+    const name = String(body.name ?? "").trim();
+    const layout = body.layout;
+    const row = store.savePreset(user.id, name, layout);
+    json(res, 200, { preset: row });
+    return;
+  }
+
+  const del = /^\/api\/me\/presets\/([^/]+)$/.exec(path);
+  if (del && req.method === "DELETE") {
+    const name = decodeURIComponent(del[1]);
+    if (!store.deletePreset(user.id, name)) {
+      json(res, 404, { error: "not found" });
+      return;
+    }
+    json(res, 200, { ok: true });
+    return;
+  }
+
+  res.writeHead(405).end("method not allowed\n");
+}
+
+async function handleGrants(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  recorderId: string,
+): Promise<void> {
+  if (!hub.config.recorders.some((r) => r.id === recorderId)) {
+    json(res, 404, { error: "recorder not found" });
+    return;
+  }
+
+  if (req.method === "GET") {
+    // Owners and hub admins can read; when auth off, anyone.
+    if (hub.aclEnabled) {
+      const user = userFromRequest(store, req);
+      if (!user) throw new Error("sign in required");
+      if (!user.hubAdmin && !hub.isOwner(recorderId, user.id)) throw new Error("forbidden");
+    }
+    json(res, 200, { grants: store.grantsFor(recorderId) });
+    return;
+  }
+
+  if (req.method === "PUT") {
+    // Only the instance owner may change sharing (not hub admins) — except claiming
+    // an orphan recorder (no ownerId yet) as a hub admin after turning auth on.
+    if (hub.aclEnabled) {
+      const user = userFromRequest(store, req);
+      if (!user) throw new Error("sign in required");
+      if (!hub.isOwner(recorderId, user.id)) {
+        const rec = hub.config.recorders.find((r) => r.id === recorderId);
+        if (user.hubAdmin && rec && !rec.ownerId) {
+          hub.upsertRecorder({ ...rec, ownerId: user.id });
+        } else {
+          throw new Error("forbidden");
+        }
+      }
+    }
+    const body = await readJson(req);
+    const raw = Array.isArray(body.grants) ? body.grants : [];
+    const grants = raw.map((g, i) => parseGrant(g, recorderId, i));
+    store.setGrants(recorderId, grants);
+    hub.pushCatalogs();
+    json(res, 200, { grants: store.grantsFor(recorderId) });
+    return;
+  }
+
+  res.writeHead(405).end("method not allowed\n");
+}
+
+function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant {
+  if (!raw || typeof raw !== "object") throw new Error(`grants[${index}] must be an object`);
+  const g = raw as Record<string, unknown>;
+  const audience = g.audience as Audience;
+  if (audience !== "public" && audience !== "logged_in" && audience !== "users") {
+    throw new Error(`grants[${index}].audience must be public|logged_in|users`);
+  }
+  const systems = Array.isArray(g.systems) ? g.systems.map((s) => String(s)).filter(Boolean) : [];
+  const talkgroups = Array.isArray(g.talkgroups)
+    ? g.talkgroups.map((t) => {
+        if (!t || typeof t !== "object") throw new Error("talkgroup row required");
+        const T = t as Record<string, unknown>;
+        const system = String(T.system ?? "");
+        const talkgroup = Number(T.talkgroup);
+        if (!system || !Number.isInteger(talkgroup)) throw new Error("talkgroup needs system + talkgroup");
+        return { system, talkgroup };
+      })
+    : [];
+  const userIds = Array.isArray(g.userIds) ? g.userIds.map((u) => String(u)).filter(Boolean) : [];
+  if (audience === "users" && userIds.length === 0) {
+    throw new Error(`grants[${index}]: audience users needs userIds`);
+  }
+  return {
+    id: typeof g.id === "string" && g.id ? g.id : randomUUID(),
+    recorderId,
+    audience,
+    systems,
+    talkgroups,
+    userIds: audience === "users" ? userIds : [],
+  };
+}
+
+async function handleRecordersApi(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<void> {
   if (req.method === "GET" && path === "/api/recorders") {
     json(res, 200, { recorders: hub.listRecorders() });
     return;
   }
 
   if (req.method === "POST" && path === "/api/recorders") {
+    requireHubAdmin(hub, store, req);
     const body = await readJson(req);
+    const user = userFromRequest(store, req);
     const rec = recorderFromBody(body, hub, true);
+    if (user) rec.ownerId = user.id;
     hub.upsertRecorder(rec);
-    json(res, 201, { recorder: hub.listRecorders().find((r) => r.id === rec.id) });
+    json(res, 201, recorderCreatedPayload(hub, req, rec.id));
+    return;
+  }
+
+  const bridgeCfg = /^\/api\/recorders\/([^/]+)\/bridge-config$/.exec(path);
+  if (bridgeCfg) {
+    requireHubAdmin(hub, store, req);
+    if (req.method !== "GET") {
+      res.writeHead(405).end("method not allowed\n");
+      return;
+    }
+    const id = decodeURIComponent(bridgeCfg[1]);
+    const full = hub.config.recorders.find((r) => r.id === id);
+    if (!full || full.mode !== "bridge" || !full.bridgeToken) {
+      json(res, 404, { error: "bridge recorder not found" });
+      return;
+    }
+    json(res, 200, { bridge: bridgePayload(req, full).bridge });
     return;
   }
 
@@ -86,18 +420,20 @@ async function handleRecordersApi(hub: Hub, req: IncomingMessage, res: ServerRes
   const id = decodeURIComponent(m[1]);
 
   if (req.method === "PUT") {
+    requireHubAdmin(hub, store, req);
     const body = await readJson(req);
     const rec = recorderFromBody({ ...body, id }, hub, false);
     if (!hub.config.recorders.some((r) => r.id === id) && body.id && body.id !== id) {
       throw new Error("id mismatch");
     }
-    // Allow rename only by deleting+adding; keep id fixed on PUT.
+    // Keep owner; hub admins cannot steal ownership via PUT.
     hub.upsertRecorder({ ...rec, id });
-    json(res, 200, { recorder: hub.listRecorders().find((r) => r.id === id) });
+    json(res, 200, recorderCreatedPayload(hub, req, id));
     return;
   }
 
   if (req.method === "DELETE") {
+    requireHubAdmin(hub, store, req);
     if (!hub.removeRecorder(id)) {
       json(res, 404, { error: "recorder not found" });
       return;
@@ -120,23 +456,73 @@ function recorderFromBody(body: Record<string, unknown>, hub: Hub, isNew: boolea
       id = `${base}-${n++}`;
     }
   }
-  const address = String(body.address ?? body.url ?? "").trim();
-  if (!address) throw new Error("enter the recorder's address (e.g. http://192.168.1.10:8080)");
-  const url = recorderWsUrl(address);
+  const mode = body.mode === "bridge" ? "bridge" : "pull";
+  const existing = hub.config.recorders.find((r) => r.id === id);
   const tokenRaw = body.token;
   const keepToken = body.keepToken === true;
-  const existing = hub.config.recorders.find((r) => r.id === id);
   let token: string | undefined;
   if (typeof tokenRaw === "string" && tokenRaw.trim()) token = tokenRaw.trim();
   else if (keepToken && existing?.token) token = existing.token;
   else if (!isNew && tokenRaw === undefined && existing?.token) token = existing.token;
+
+  if (mode === "bridge") {
+    const rotate = body.rotateBridgeToken === true;
+    let bridgeToken = existing?.bridgeToken;
+    if (isNew || rotate || !bridgeToken) bridgeToken = newBridgeToken();
+    return {
+      id,
+      mode: "bridge",
+      url: bridgePlaceholderUrl(id),
+      bridgeToken,
+      ...(label ? { label } : {}),
+      ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
+    };
+  }
+
+  const address = String(body.address ?? body.url ?? "").trim();
+  if (!address) throw new Error("enter the recorder's address (e.g. http://192.168.1.10:8080)");
+  const url = recorderWsUrl(address);
 
   return {
     id,
     url,
     ...(label ? { label } : {}),
     ...(token ? { token } : {}),
+    ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
   };
+}
+
+function bridgePayload(req: IncomingMessage, full: RecorderConfig) {
+  const host = req.headers.host ?? "localhost";
+  const fwd = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
+  const proto = fwd || "http";
+  const wsProto = proto === "https" ? "wss" : "ws";
+  const hubUrl = `${proto}://${host}`;
+  const bridgeUrl = `${wsProto}://${host}/bridge`;
+  return {
+    bridge: {
+      token: full.bridgeToken,
+      bridgeUrl,
+      config: {
+        hubUrl,
+        bridgeUrl,
+        token: full.bridgeToken!,
+        recorderId: full.id,
+        trpUrl: "http://127.0.0.1:8080",
+        trpToken: "",
+      },
+    },
+  };
+}
+
+function recorderCreatedPayload(hub: Hub, req: IncomingMessage, id: string) {
+  const publicRec = hub.listRecorders().find((r) => r.id === id);
+  const full = hub.config.recorders.find((r) => r.id === id);
+  const out: Record<string, unknown> = { recorder: publicRec };
+  if (full?.mode === "bridge" && full.bridgeToken) {
+    Object.assign(out, bridgePayload(req, full));
+  }
+  return out;
 }
 
 function serveStatic(res: ServerResponse, path: string): void {
@@ -151,11 +537,14 @@ function serveStatic(res: ServerResponse, path: string): void {
   res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" }).end(data);
 }
 
-function attachClient(hub: Hub, ws: WebSocket): void {
+function attachClient(hub: Hub, store: HubStore, ws: WebSocket, req: IncomingMessage): void {
   const id = randomUUID();
+  const user = userFromRequest(store, req);
   const session = {
     id,
+    principal: principalFromUser(user),
     filters: [] as import("./listenHub.js").HubFilter[],
+    interest: [] as import("./listenHub.js").HubFilter[],
     sendJson(msg: unknown) {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
     },
@@ -178,6 +567,89 @@ function attachClient(hub: Hub, ws: WebSocket): void {
 
   ws.on("close", () => hub.removeClient(id));
   ws.on("error", () => hub.removeClient(id));
+}
+
+async function proxyCallFile(
+  hub: Hub,
+  recorderId: string,
+  relPath: string,
+  ext: string,
+  res: ServerResponse,
+): Promise<void> {
+  const up = hub.upstreams.get(recorderId);
+  if (!up) {
+    res.writeHead(404).end("recorder not found\n");
+    return;
+  }
+
+  const viaBridge = await up.fetchCallFile(relPath, ext);
+  if (viaBridge) {
+    if (viaBridge.error && viaBridge.status >= 400) {
+      res.writeHead(viaBridge.status).end(`${viaBridge.error}\n`);
+      return;
+    }
+    const type =
+      viaBridge.contentType ??
+      (ext === "json" ? "application/json" : ext === "m4a" ? "audio/mp4" : "audio/wav");
+    res.writeHead(viaBridge.status, { "content-type": type, "cache-control": "private, max-age=60" }).end(viaBridge.body);
+    return;
+  }
+
+  const encoded = relPath.split("/").map(encodeURIComponent).join("/");
+  const url = new URL(`${up.httpBase()}/calls/${encoded}.${ext}`);
+  const token = up.token();
+  if (token) url.searchParams.set("token", token);
+  try {
+    const r = await fetch(url);
+    if (!r.ok) {
+      res.writeHead(r.status).end(`upstream ${r.status}\n`);
+      return;
+    }
+    const type = r.headers.get("content-type") ?? (ext === "json" ? "application/json" : ext === "m4a" ? "audio/mp4" : "audio/wav");
+    const buf = Buffer.from(await r.arrayBuffer());
+    res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=60" }).end(buf);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    res.writeHead(502).end(`proxy failed: ${msg}\n`);
+  }
+}
+
+function attachBridge(hub: Hub, ws: WebSocket): void {
+  const timer = setTimeout(() => {
+    try {
+      ws.close(4001, "bridge hello timeout");
+    } catch {
+      /* ignore */
+    }
+  }, 15000);
+
+  const onMsg = (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+    if (isBinary) return;
+    const msg = parseBridgeJson(data.toString());
+    if (!msg || msg.type !== "bridgeHello") {
+      ws.send(JSON.stringify({ type: "bridgeReject", error: "expected bridgeHello" }));
+      ws.close(4002, "expected bridgeHello");
+      return;
+    }
+    clearTimeout(timer);
+    ws.off("message", onMsg);
+    const api = Number(msg.api);
+    if (api !== BRIDGE_API) {
+      ws.send(JSON.stringify({ type: "bridgeReject", error: `unsupported bridge api ${api}` }));
+      ws.close(4003, "bad api");
+      return;
+    }
+    const recorderId = String(msg.recorderId ?? "");
+    const token = String(msg.token ?? "");
+    const err = hub.acceptBridge(recorderId, token, ws);
+    if (err) {
+      ws.send(JSON.stringify({ type: "bridgeReject", error: err }));
+      ws.close(4004, err);
+    }
+  };
+
+  ws.on("message", onMsg);
+  ws.on("close", () => clearTimeout(timer));
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -205,3 +677,4 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     req.on("error", reject);
   });
 }
+

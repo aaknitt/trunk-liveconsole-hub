@@ -25,6 +25,8 @@ export interface CatalogSystem {
 /** Snapshot of one upstream recorder for merging. */
 export interface RecorderSnapshot {
   id: string;
+  /** Admin display name (hub config `label`). */
+  label?: string;
   connected: boolean;
   version?: string;
   capabilities: string[];
@@ -35,7 +37,7 @@ export interface RecorderSnapshot {
 export interface Catalog {
   systems: CatalogSystem[];
   talkgroups: CatalogTalkgroup[];
-  recorders: { id: string; connected: boolean; version?: string; capabilities: string[] }[];
+  recorders: { id: string; label?: string; connected: boolean; version?: string; capabilities: string[] }[];
 }
 
 /** Merge every recorder's systems and talkgroups. Systems keep their short names; clients disambiguate with `recorder`. */
@@ -44,6 +46,7 @@ export function mergeCatalog(snapshots: readonly RecorderSnapshot[]): Catalog {
   const talkgroups: CatalogTalkgroup[] = [];
   const recorders = snapshots.map((s) => ({
     id: s.id,
+    ...(s.label ? { label: s.label } : {}),
     connected: s.connected,
     ...(s.version ? { version: s.version } : {}),
     capabilities: [...s.capabilities],

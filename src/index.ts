@@ -1,10 +1,12 @@
 import { loadConfig } from "./config.js";
 import { Hub } from "./hub.js";
 import { startServer } from "./server.js";
+import { HubStore } from "./store.js";
 
 function main(): void {
   const config = loadConfig();
-  const hub = new Hub(config);
+  const store = new HubStore();
+  const hub = new Hub(config, store);
   hub.start();
   startServer(hub, config.listen.host, config.listen.port);
 

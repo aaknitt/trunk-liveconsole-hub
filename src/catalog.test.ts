@@ -5,6 +5,7 @@ describe("mergeCatalog", () => {
   it("merges systems and talkgroups from several recorders", () => {
     const a: RecorderSnapshot = {
       id: "home",
+      label: "Home",
       connected: true,
       version: "0.8.3",
       capabilities: ["listenFilters"],
@@ -20,7 +21,7 @@ describe("mergeCatalog", () => {
     };
     const cat = mergeCatalog([a, b]);
     expect(cat.recorders).toEqual([
-      { id: "home", connected: true, version: "0.8.3", capabilities: ["listenFilters"] },
+      { id: "home", label: "Home", connected: true, version: "0.8.3", capabilities: ["listenFilters"] },
       { id: "cabin", connected: false, capabilities: [] },
     ]);
     expect(cat.systems).toHaveLength(2);

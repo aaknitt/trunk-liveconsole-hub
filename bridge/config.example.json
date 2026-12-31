@@ -1,0 +1,8 @@
+{
+  "hubUrl": "https://trpconsole.radioetcetera.dev",
+  "bridgeUrl": "wss://trpconsole.radioetcetera.dev/bridge",
+  "token": "PASTE_BRIDGE_TOKEN_FROM_HUB_ADMIN",
+  "recorderId": "home",
+  "trpUrl": "http://127.0.0.1:8080",
+  "trpToken": ""
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateConfig } from "./config.js";
+import { applyEnvOverrides, validateConfig } from "./config.js";
 
 describe("validateConfig", () => {
   it("accepts a minimal auth-off config", () => {
@@ -45,5 +45,54 @@ describe("validateConfig", () => {
         ],
       }),
     ).toThrow(/duplicate/);
+  });
+
+  it("accepts bridge-mode recorders with a join token", () => {
+    const c = validateConfig({
+      listen: { port: 9090 },
+      auth: "off",
+      recorders: [{ id: "cabin", mode: "bridge", url: "bridge://cabin", bridgeToken: "secret" }],
+    });
+    expect(c.recorders[0].mode).toBe("bridge");
+    expect(c.recorders[0].bridgeToken).toBe("secret");
+    expect(c.recorders[0].url).toBe("bridge://cabin");
+  });
+
+  it("rejects bridge mode without bridgeToken", () => {
+    expect(() =>
+      validateConfig({
+        listen: { port: 9090 },
+        auth: "off",
+        recorders: [{ id: "cabin", mode: "bridge" }],
+      }),
+    ).toThrow(/bridgeToken/);
+  });
+
+  it("accepts oidc auth and merges env secrets", () => {
+    const base = validateConfig({
+      listen: { port: 9090 },
+      auth: "oidc",
+      admins: ["You@Example.com"],
+      oidc: {
+        issuer: "https://accounts.google.com",
+        redirectUri: "https://trpconsole.radioetcetera.dev/auth/callback",
+      },
+      recorders: [],
+    });
+    expect(base.auth).toBe("oidc");
+    expect(base.admins).toEqual(["you@example.com"]);
+    process.env.GOOGLE_OIDC_CLIENT_ID = "env-id";
+    process.env.GOOGLE_OIDC_CLIENT_SECRET = "env-secret";
+    process.env.HUB_ADMINS = "admin@example.com";
+    try {
+      const c = applyEnvOverrides(base);
+      expect(c.oidc?.clientId).toBe("env-id");
+      expect(c.oidc?.clientSecret).toBe("env-secret");
+      expect(c.admins).toEqual(["admin@example.com"]);
+    } finally {
+      delete process.env.GOOGLE_OIDC_CLIENT_ID;
+      delete process.env.GOOGLE_OIDC_CLIENT_SECRET;
+      delete process.env.HUB_ADMINS;
+    }
   });
 });

@@ -1,14 +1,67 @@
-import type { Catalog } from "./catalog.ts";
+import type { CallEntry, StandingPatch } from "trunk-liveconsole";
 
 export type HubFilter = { recorder: string; system: string; talkgroup?: number };
-export type ChunkHandler = (info: { recorder: string; system: string; talkgroup: number; pcm: Float32Array }) => void;
 
-/** WebSocket to the hub: catalog pushes and hub-wrapped PCM. */
+export type Catalog = {
+  version?: number;
+  systems: { recorder: string; shortName: string; name?: string }[];
+  talkgroups: {
+    recorder: string;
+    system: string;
+    talkgroup: number;
+    alphaTag?: string;
+    description?: string;
+    tag?: string;
+    group?: string;
+  }[];
+  recorders: { id: string; label?: string; connected: boolean; version?: string; capabilities?: string[] }[];
+};
+
+export type LiveCall = {
+  id: number;
+  system: string;
+  talkgroup: number;
+  alphaTag?: string;
+  freqHz?: number;
+  state?: string;
+  reason?: string | null;
+  encrypted?: boolean;
+  decrypted?: boolean;
+  emergency?: boolean;
+  startS?: number;
+  sources: number[];
+  patched?: { talkgroup: number; alphaTag?: string }[];
+};
+
+export type LiveSnapshot = {
+  recorder: string;
+  nowS: number;
+  calls: LiveCall[];
+  units: Record<string, Record<string, string>>;
+};
+
+export type ChunkHandler = (info: {
+  recorder: string;
+  system: string;
+  talkgroup: number;
+  callId: number;
+  pcm: Float32Array;
+}) => void;
+
+/** WebSocket to the hub: catalog, live calls, history, patches, and hub-wrapped PCM. */
 export class HubClient {
   private ws: WebSocket | null = null;
   private filters: HubFilter[] = [];
+  private interest: HubFilter[] = [];
   private retries = 0;
+  private nextId = 1;
+  private asked = new Map<number, (r: { entries: CallEntry[]; next?: string; error?: string }) => void>();
+
   catalog: Catalog = { systems: [], talkgroups: [], recorders: [] };
+  live = new Map<string, LiveSnapshot>();
+  history = new Map<string, CallEntry[]>();
+  /** `recorder|system` → patches */
+  patches = new Map<string, StandingPatch[]>();
   connected = false;
   onChange: (() => void) | null = null;
   onChunk: ChunkHandler | null = null;
@@ -24,6 +77,7 @@ export class HubClient {
       this.connected = true;
       this.retries = 0;
       this.pushListen();
+      this.pushInterest();
       this.onChange?.();
     };
     ws.onclose = () => {
@@ -39,24 +93,54 @@ export class HubClient {
         this.handleBinary(ev.data as ArrayBuffer);
         return;
       }
-      const msg = JSON.parse(ev.data) as { type: string } & Catalog & { version?: number };
-      if (msg.type === "catalog") {
-        this.catalog = {
-          version: msg.version,
-          systems: msg.systems ?? [],
-          talkgroups: msg.talkgroups ?? [],
-          recorders: msg.recorders ?? [],
-        };
-        this.onChange?.();
-      } else if (msg.type === "hello") {
-        this.onChange?.();
-      }
+      this.handleJson(JSON.parse(ev.data) as Record<string, unknown>);
     };
   }
 
   setFilters(filters: HubFilter[]): void {
     this.filters = filters;
     this.pushListen();
+  }
+
+  setInterest(filters: HubFilter[]): void {
+    this.interest = filters;
+    this.pushInterest();
+  }
+
+  private pushInterest(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: "interest", filters: this.interest }));
+  }
+
+  queryCalls(query: {
+    recorder: string;
+    system?: string;
+    talkgroup?: number;
+    limit?: number;
+  }): Promise<{ entries: CallEntry[]; next?: string; error?: string }> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({ entries: [], error: "Hub not connected." });
+    }
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.asked.set(id, resolve);
+      this.ws!.send(JSON.stringify({ type: "callsQuery", id, ...query }));
+      setTimeout(() => {
+        if (this.asked.has(id)) {
+          this.asked.delete(id);
+          resolve({ entries: [], error: "Call store query timed out." });
+        }
+      }, 16000);
+    });
+  }
+
+  callUrl(entry: { recorder: string; path: string }, ext: "wav" | "m4a" | "json" = "wav"): string {
+    const encoded = entry.path.split("/").map(encodeURIComponent).join("/");
+    return `/api/recorders/${encodeURIComponent(entry.recorder)}/calls/${encoded}.${ext}`;
+  }
+
+  historyOf(recorder: string): CallEntry[] {
+    return this.history.get(recorder) ?? [];
   }
 
   private pushListen(): void {
@@ -66,6 +150,61 @@ export class HubClient {
       return;
     }
     this.ws.send(JSON.stringify({ type: "listen", on: true, filters: this.filters }));
+  }
+
+  private handleJson(msg: Record<string, unknown>): void {
+    if (msg.type === "catalog") {
+      this.catalog = {
+        version: msg.version as number | undefined,
+        systems: (msg.systems as Catalog["systems"]) ?? [],
+        talkgroups: (msg.talkgroups as Catalog["talkgroups"]) ?? [],
+        recorders: (msg.recorders as Catalog["recorders"]) ?? [],
+      };
+      this.onChange?.();
+      return;
+    }
+    if (msg.type === "live" && typeof msg.recorder === "string") {
+      this.live.set(msg.recorder, {
+        recorder: msg.recorder,
+        nowS: typeof msg.nowS === "number" ? msg.nowS : 0,
+        calls: Array.isArray(msg.calls) ? (msg.calls as LiveSnapshot["calls"]) : [],
+        units: msg.units && typeof msg.units === "object" ? (msg.units as LiveSnapshot["units"]) : {},
+      });
+      this.onChange?.();
+      return;
+    }
+    if (msg.type === "history" && typeof msg.recorder === "string") {
+      this.history.set(msg.recorder, Array.isArray(msg.entries) ? (msg.entries as CallEntry[]) : []);
+      this.onChange?.();
+      return;
+    }
+    if (msg.type === "concluded" && typeof msg.recorder === "string" && msg.entry) {
+      const entry = msg.entry as CallEntry;
+      const prev = this.history.get(msg.recorder) ?? [];
+      this.history.set(msg.recorder, [entry, ...prev.filter((e) => e.path !== entry.path)].slice(0, 200));
+      this.onChange?.();
+      return;
+    }
+    if (msg.type === "patches" && typeof msg.recorder === "string" && typeof msg.system === "string") {
+      const key = `${msg.recorder}|${msg.system}`;
+      const patches = Array.isArray(msg.patches) ? (msg.patches as StandingPatch[]) : [];
+      if (patches.length) this.patches.set(key, patches);
+      else this.patches.delete(key);
+      this.onChange?.();
+      return;
+    }
+    if (msg.type === "callsResult") {
+      const id = Number(msg.id);
+      const resolve = this.asked.get(id);
+      this.asked.delete(id);
+      resolve?.({
+        entries: Array.isArray(msg.entries) ? (msg.entries as CallEntry[]) : [],
+        ...(typeof msg.next === "string" ? { next: msg.next } : {}),
+        ...(typeof msg.error === "string" ? { error: msg.error } : {}),
+      });
+      return;
+    }
+    if (msg.type === "hello") this.onChange?.();
   }
 
   private handleBinary(buf: ArrayBuffer): void {
@@ -80,9 +219,10 @@ export class HubClient {
     const frame = bytes.subarray(3 + idLen + sysLen);
     if (frame[0] !== 2) return;
     const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    const callId = view.getUint32(3, true);
     const talkgroup = view.getUint32(7, true);
     const pcm = new Float32Array((frame.length - 11) >> 1);
     for (let i = 0; i < pcm.length; i++) pcm[i] = view.getInt16(11 + 2 * i, true) / 32768;
-    this.onChunk?.({ recorder, system, talkgroup, pcm });
+    this.onChunk?.({ recorder, system, talkgroup, callId, pcm });
   }
 }

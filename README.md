@@ -6,16 +6,21 @@ One place that **pulls live audio and talkgroup lists** from one or more
 browser talking to TRP itself).
 
 This is a separate product from the [Live Console](https://github.com/aaknitt/trunk-liveconsole)
-interface. Right now it has its own simple Listen and Admin pages (single-user, no login).
+TRP interface, but the **Listen UI is that same codebase**: this hub depends on
+`trunk-liveconsole` and supplies a `HubHost` (multi-recorder WebSocket, interest/listen filters,
+Admin link, **Active cards only**). With `auth: "off"` (default) anyone on the network can listen
+and administer; with `auth: "oidc"` the hub applies per-instance sharing rules (below).
 
 ---
 
 ## Quick start
 
 ```bash
+# Checkout Live Console beside the hub (shared UI package)
+git clone https://github.com/aaknitt/trunk-liveconsole.git
 git clone https://github.com/aaknitt/trunk-liveconsole-hub.git
 cd trunk-liveconsole-hub
-npm ci
+npm ci   # links file:../trunk-liveconsole
 npm run dev
 ```
 
@@ -29,38 +34,35 @@ Open:
 On first run the hub creates `config.json` if it’s missing. Prefer the Admin page over editing
 JSON by hand.
 
-`auth` is **off**: anyone who can reach the hub can listen and change recorders. Use a Tailnet or
-LAN you trust. Google / GitHub / OIDC come later.
+Default `auth` is **`"off"`**: anyone who can reach the hub can listen and change recorders.
+Use a Tailnet or LAN you trust. Set `auth` to `"oidc"` for Google / GitHub / any OIDC provider
+and per-instance sharing (see [Sharing model](#sharing-model)).
 
 ---
 
 ## If you run a Trunk Recorder Pro (feed the hub)
 
-The hub **connects out** to your recorder. You do not install a plugin for this.
+Two connection modes (Admin → Add recorder):
 
-### What to prepare on TRP
+| Mode | When to use | Who dials |
+|---|---|---|
+| **Pull** (default) | Same LAN, Tailscale, or a public/tunnel URL | Hub → TRP |
+| **Bridge** | TRP behind NAT; no inbound ports | Agent on TRP → hub `/bridge` |
 
-1. **Reachability** — The machine running the hub must open a WebSocket to the recorder  
-   (same LAN, Tailscale IP, or a hostname). In TRP, bind the server so it’s reachable from that
-   machine (not only `localhost`, unless the hub runs on the same computer).
+You do **not** install a TRP plugin for either mode.
 
-2. **Signing in**
-   - **Off:** leave the hub’s token field empty.
-   - **On:** in TRP **Setup → Access**, create a user with the **View** role (listen-only),  
-     **New token**, and copy the secret while it’s shown (`trp_` followed by hex). Paste that into
-     the hub Admin form. A listen token is enough; the hub does not need Admin/control.
+### Pull mode
 
-3. **Address to copy** — Use the same URL you open in a browser for the TRP dashboard, for example:
-   - `http://192.168.1.50:8080`
-   - `http://100.x.x.x:8080` (Tailscale)
-   - `https://radio.your-tailnet.ts.net`  
+1. Hub must reach the recorder’s HTTP/WebSocket port.
+2. TRP **Setup → Access**: bind for other devices if needed; optional **View** token (`trp_…`).
+3. Paste the dashboard URL (`http://192.168.1.50:8080`, Tailscale IP, etc.) into Admin.
 
-   Paste that into **Recorder address** on the Admin page. The hub converts it to  
-   `ws://…/api/ws` or `wss://…/api/ws` for you. You do **not** need to type `/api/ws` yourself.
+### Bridge mode (outbound agent)
 
-4. **Name** — A short label such as `Home` or `Cabin`. The hub also keeps an **id** (from the name
-   unless you set one). The id must be unique **on this hub**; it’s how listen selections refer to
-   that recorder.
+1. Admin → **Bridge** → save → copy the generated `bridge.json`.
+2. On the TRP machine: leave TRP on `127.0.0.1`, put a View token in `bridge.json` if signing-in is on.
+3. Run the agent from [`bridge/`](bridge/README.md) (`npm ci && npm run build && node dist/index.js bridge.json`).
+4. Admin shows **connected** when the agent is up. No Cloudflare Tunnel or Tailscale required for that feed.
 
 ### What does *not* matter for the hub
 
@@ -70,9 +72,9 @@ The hub **connects out** to your recorder. You do not install a plugin for this.
 
 ### Checklist
 
-- [ ] Hub host can ping / open the recorder’s HTTP port  
-- [ ] Token pasted if signing in is on; blank if not  
-- [ ] Admin shows **connected** and a TRP version after a few seconds  
+- [ ] Pull: hub can open the recorder’s port · Bridge: agent running with matching token  
+- [ ] Token / `trpToken` set if TRP signing-in is on  
+- [ ] Admin shows **connected** and a TRP version  
 - [ ] Listen page lists that recorder’s systems and talkgroups  
 
 ---
@@ -84,30 +86,60 @@ add cards, pick one talkgroup or a scan list, volume/pan, hold/skip on scan card
 
 1. Open the hub’s home page (ask the person who runs the hub for the link).
 2. Wait until the status pill says **Hub connected**.
-3. **Add card** — choose a **recorder**, then mode (one talkgroup / scan / priority), then talkgroups
-   from that recorder only. One card = one recorder; use several cards for several recorders.
+3. **Add card** — choose mode (one talkgroup / scan / priority). A **one-talkgroup** card is tied to
+   one recorder; **scan / priority** cards can mix talkgroups from several recorders (switch
+   **Browse recorder** in the editor to add from another).
 4. Turn **Audio on** on a card; click **Start audio** once when the banner asks (browser rule).
-5. Optional: **Layouts ▾** for compact cards and saved layouts.
+5. Optional: **Layouts ▾** for compact cards, **Active cards only** (default on — only Audio-on
+   cards get live/history/patches), and saved layouts.
 
 Closing the tab stops your listen; other listeners are unaffected. The hub still uses a **single**
 upstream listen per recorder for everyone.
 
-There is no account yet — if you can open the page, you can listen (and if you can open Admin, you
-can change recorders).
+With `auth: "off"`, if you can open the page you can listen (and if you can open Admin, you can
+change recorders). With OIDC on, anonymous listeners only see **public** grants; signed-in users
+get public + all-logged-in + any named grants for them. Cards and saved layouts stay **private
+per user**.
 
 ---
 
-## Admin page (single user)
+## Sharing model
 
-**Admin** → add, edit, or remove recorders. Changes are written to `config.json` and the hub
-reconnects without a restart.
+Each TRP instance the hub pulls has an **owner** (the user who added it when auth is on). Only that
+owner can change sharing for that instance — hub admins manage connections, not other people's
+share rules.
+
+**Audience tiers** (grants stack; effective access is the union):
+
+1. **Public** — anonymous visitors  
+2. **All logged-in users** — any authenticated hub user  
+3. **Certain users** — flat list of named users  
+
+Each grant is an **allowlist** of systems and/or talkgroups (empty systems + empty talkgroups =
+the whole recorder). Default for a newly added instance: one **public** full-recorder grant.
+
+Same ACL covers live audio, history, and replay. If allowed talkgroup A is patched to B, **B
+becomes available** under that grant. Upstream TRP still uses one hub credential per recorder;
+end-user ACLs are enforced only on the hub (catalog + interest/listen).
+
+Durable state (users, ownership, grants, private presets) lives in `data/hub-store.json`
+(overridable with `HUB_STORE`).
+
+---
+
+## Admin page
+
+**Admin** → add, edit, or remove recorders, and (as instance owner) edit sharing grants. Connection
+changes are written to `config.json`; the hub reconnects without a restart.
 
 | Field | What to enter |
 |---|---|
 | Name | Friendly label (`Home`) |
 | Id | Optional; unique on this hub (`home`). Auto-filled from the name when adding |
-| Recorder address | Dashboard URL (`http://host:8080`) |
-| Access token | `trp_…` if TRP signing-in is on; otherwise empty |
+| Connection | **Pull** or **Bridge** |
+| Recorder address | Pull only: dashboard URL (`http://host:8080`) |
+| Access token | Pull only: `trp_…` if TRP signing-in is on |
+| Bridge JSON | Bridge only: shown after save — run with [`bridge/`](bridge/README.md) |
 
 ---
 
@@ -118,11 +150,17 @@ reconnects without a restart.
 | Field | Meaning |
 |---|---|
 | `listen.host` / `listen.port` | Where the hub’s web UI and WebSocket listen (default `0.0.0.0:9090`) |
-| `auth` | Only `"off"` in this version |
+| `auth` | `"off"` (default) or `"oidc"` |
+| `oidc` | Required when `auth` is `"oidc"`: `issuer`, `clientId`, `clientSecret`, `redirectUri` |
+| `admins` | Emails that become hub admins on first login (OIDC) |
+| `sessionSecret` | Cookie signing secret (auto-created in store if omitted) |
 | `recorders[].id` | Stable id (unique on this hub) |
 | `recorders[].label` | Display name |
-| `recorders[].url` | `ws://` or `wss://` … `/api/ws` |
-| `recorders[].token` | Optional `trp_…` |
+| `recorders[].mode` | `"pull"` (default) or `"bridge"` |
+| `recorders[].url` | `ws://`/`wss://`…`/api/ws`, or `bridge://<id>` in bridge mode |
+| `recorders[].token` | Optional `trp_…` (pull) |
+| `recorders[].bridgeToken` | Join secret (bridge) |
+| `recorders[].ownerId` | Hub user id (set when an authenticated user adds the recorder) |
 
 `HUB_CONFIG` can point at another path (default `config.json`). Prefer Admin for day-to-day changes.
 
@@ -130,25 +168,30 @@ reconnects without a restart.
 
 ## Develop
 
+The listen UI comes from the sibling [`trunk-liveconsole`](https://github.com/aaknitt/trunk-liveconsole)
+package (`HubHost` in `web/src/hosts/hub.ts`, boot in `web/src/main.tsx`). Keep that repo checked
+out next to this one so `file:../trunk-liveconsole` resolves.
+
 ```bash
-npm test            # hub unit tests
-npm run build:web   # Preact listen UI → public/
+npm test            # hub unit tests (server)
+npm run build:web   # shared console + HubHost → public/
 npm run dev         # hub server (serves public/)
 npm run dev:web     # Vite on :5173, proxies API/WS to :9090
 npm run build && npm start
 ```
 
 API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,  
-`PUT|DELETE /api/recorders/:id`, `WS /ws`.
+`PUT|DELETE /api/recorders/:id`, `WS /ws` (`listen`, `interest`, live/history/patches, PCM).
 
 ---
 
-## Roadmap (not in this version)
+## Roadmap (later)
 
-- Google / GitHub / OIDC / reverse-proxy login  
-- Per-user recorders and invite links  
+- Groups / invite links (beyond the flat named-user list)  
+- Shareable card layouts  
 - Map / distance-ordered talkgroup pickers  
-- Pointing the full Live Console UI at the hub  
+- Reverse-proxy auth as an alternative to OIDC  
+- Optional Cloudflare Tunnel provisioning from Admin  
 
 ## License
 

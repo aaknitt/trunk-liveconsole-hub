@@ -26,6 +26,17 @@ export function recorderWsUrl(input: string): string {
   return u.toString().replace(/\/$/, "");
 }
 
+/** HTTP origin of a recorder from its WebSocket API URL (`wss://host/api/ws` → `https://host`). */
+export function recorderHttpBase(wsUrl: string): string {
+  const u = new URL(wsUrl);
+  if (u.protocol === "ws:") u.protocol = "http:";
+  else if (u.protocol === "wss:") u.protocol = "https:";
+  u.pathname = "";
+  u.search = "";
+  u.hash = "";
+  return u.toString().replace(/\/$/, "");
+}
+
 /** Short id from a label: "Home radio" → "home-radio". */
 export function slugId(label: string, fallback = "recorder"): string {
   const s = label

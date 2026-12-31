@@ -8,6 +8,16 @@ const formTitle = document.getElementById("formTitle");
 const saveBtn = document.getElementById("saveBtn");
 const cancelBtn = document.getElementById("cancelBtn");
 const idField = document.getElementById("idField");
+const sharePanel = document.getElementById("sharePanel");
+const shareGrants = document.getElementById("shareGrants");
+const shareTitle = document.getElementById("shareTitle");
+const shareErr = document.getElementById("shareErr");
+const shareOk = document.getElementById("shareOk");
+
+let me = { auth: "off", user: null };
+let users = [];
+let sharingFor = null;
+let draftGrants = [];
 
 function showErr(msg) {
   errEl.hidden = !msg;
@@ -19,40 +29,269 @@ function showOk(msg) {
   okEl.textContent = msg || "";
   errEl.hidden = true;
 }
+function showShareErr(msg) {
+  shareErr.hidden = !msg;
+  shareErr.textContent = msg || "";
+  shareOk.hidden = true;
+}
+function showShareOk(msg) {
+  shareOk.hidden = !msg;
+  shareOk.textContent = msg || "";
+  shareErr.hidden = true;
+}
+
+async function loadMe() {
+  const r = await fetch("/api/me", { credentials: "same-origin" });
+  me = await r.json();
+  const pill = document.getElementById("authPill");
+  pill.textContent = me.auth === "oidc" ? (me.user ? `signed in · ${me.user.email}` : "oidc · signed out") : "auth off";
+  document.getElementById("signInLink").hidden = me.auth !== "oidc" || !!me.user;
+  document.getElementById("signOutLink").hidden = me.auth !== "oidc" || !me.user;
+  const lead = document.getElementById("lead");
+  if (me.auth === "oidc") {
+    lead.textContent = me.user?.hubAdmin
+      ? "You are a hub admin: add/edit recorder connections. Instance owners set sharing for their own recorders."
+      : me.user
+        ? "Signed in. You can edit sharing for recorders you own. Hub admins manage connections."
+        : "Sign in to administer recorders or change sharing. Anonymous listeners only see public grants.";
+  }
+  if (me.auth === "oidc" && me.user) {
+    try {
+      const ur = await fetch("/api/users", { credentials: "same-origin" });
+      if (ur.ok) users = (await ur.json()).users || [];
+    } catch {
+      users = [];
+    }
+  }
+}
 
 async function load() {
-  const r = await fetch("/api/recorders");
+  const r = await fetch("/api/recorders", { credentials: "same-origin" });
   const data = await r.json();
   render(data.recorders || []);
+}
+
+function canManageConnection() {
+  return me.auth !== "oidc" || me.user?.hubAdmin;
+}
+
+function canEditSharing(rec) {
+  if (me.auth !== "oidc") return true;
+  if (!me.user) return false;
+  if (rec.ownerId === me.user.id) return true;
+  // Hub admin may claim an orphan (no owner yet) after enabling OIDC.
+  return !!me.user.hubAdmin && !rec.ownerId;
 }
 
 function render(recorders) {
   listEl.innerHTML = "";
   emptyEl.hidden = recorders.length > 0;
+  document.getElementById("formPanel").hidden = !canManageConnection();
   for (const rec of recorders) {
     const li = document.createElement("li");
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.innerHTML = `<strong>${escapeHtml(rec.label)}</strong><span>${escapeHtml(rec.id)} · ${escapeHtml(rec.url)}</span>`;
+    const mode = rec.mode === "bridge" ? "bridge" : "pull";
+    const where = mode === "bridge" ? "bridge (outbound agent)" : rec.url;
+    meta.innerHTML = `<strong>${escapeHtml(rec.label)}</strong><span>${escapeHtml(rec.id)} · ${escapeHtml(mode)} · ${escapeHtml(where)}</span>`;
     const pill = document.createElement("span");
     pill.className = `pill ${rec.connected ? "ok" : "bad"}`;
     pill.textContent = rec.connected ? `connected${rec.version ? " · " + rec.version : ""}` : "not connected";
     const actions = document.createElement("div");
     actions.className = "row";
-    const edit = document.createElement("button");
-    edit.className = "btn";
-    edit.type = "button";
-    edit.textContent = "Edit";
-    edit.onclick = () => startEdit(rec);
-    const del = document.createElement("button");
-    del.className = "btn danger";
-    del.type = "button";
-    del.textContent = "Remove";
-    del.onclick = () => remove(rec.id);
-    actions.append(edit, del);
+    if (canManageConnection()) {
+      const edit = document.createElement("button");
+      edit.className = "btn";
+      edit.type = "button";
+      edit.textContent = "Edit";
+      edit.onclick = () => startEdit(rec);
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.type = "button";
+      del.textContent = "Remove";
+      del.onclick = () => remove(rec.id);
+      actions.append(edit, del);
+      if (mode === "bridge") {
+        const dl = document.createElement("button");
+        dl.className = "btn primary";
+        dl.type = "button";
+        dl.textContent = "Download bridge.json";
+        dl.onclick = () => downloadBridgeConfig(rec.id);
+        actions.append(dl);
+      }
+    }
+    if (canEditSharing(rec)) {
+      const share = document.createElement("button");
+      share.className = "btn";
+      share.type = "button";
+      share.textContent = "Sharing…";
+      share.onclick = () => openSharing(rec);
+      actions.append(share);
+    }
     li.append(meta, pill, actions);
     listEl.append(li);
   }
+}
+
+async function openSharing(rec) {
+  sharingFor = rec;
+  sharePanel.hidden = false;
+  shareTitle.textContent = `Sharing — ${rec.label}`;
+  showShareErr("");
+  showShareOk("");
+  const r = await fetch(`/api/recorders/${encodeURIComponent(rec.id)}/grants`, { credentials: "same-origin" });
+  const data = await r.json();
+  if (!r.ok) {
+    showShareErr(data.error || r.statusText);
+    return;
+  }
+  draftGrants = (data.grants || []).map((g) => ({
+    id: g.id,
+    audience: g.audience,
+    systems: (g.systems || []).join(", "),
+    talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
+    userIds: [...(g.userIds || [])],
+  }));
+  if (!draftGrants.length) {
+    draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", userIds: [] });
+  }
+  renderGrantEditor();
+}
+
+function renderGrantEditor() {
+  shareGrants.innerHTML = "";
+  draftGrants.forEach((g, i) => {
+    const box = document.createElement("div");
+    box.className = "callout";
+    box.style.marginBottom = "10px";
+    const audienceOpts = ["public", "logged_in", "users"]
+      .map((a) => `<option value="${a}"${g.audience === a ? " selected" : ""}>${a === "logged_in" ? "all logged-in" : a === "users" ? "certain users" : "public"}</option>`)
+      .join("");
+    let usersHtml = "";
+    if (g.audience === "users") {
+      usersHtml =
+        `<label class="field">Users` +
+        users
+          .map(
+            (u) =>
+              `<label style="display:block;font-weight:400"><input type="checkbox" data-gi="${i}" data-uid="${escapeHtml(u.id)}"${
+                g.userIds.includes(u.id) ? " checked" : ""
+              }/> ${escapeHtml(u.email || u.name || u.id)}</label>`,
+          )
+          .join("") +
+        `</label>`;
+    }
+    box.innerHTML = `
+      <label class="field">Audience
+        <select data-field="audience" data-i="${i}">${audienceOpts}</select>
+      </label>
+      <label class="field">Systems (comma-separated short names; blank = none unless talkgroups fill it — leave both blank for whole recorder)
+        <input data-field="systems" data-i="${i}" value="${escapeHtml(g.systems)}" />
+      </label>
+      <label class="field">Talkgroups (system:number, comma-separated)
+        <input data-field="talkgroups" data-i="${i}" value="${escapeHtml(g.talkgroups)}" />
+      </label>
+      ${usersHtml}
+      <button class="btn danger" type="button" data-remove="${i}">Remove grant</button>
+    `;
+    shareGrants.append(box);
+  });
+
+  shareGrants.querySelectorAll("select, input[data-field]").forEach((el) => {
+    el.onchange = el.oninput = () => {
+      const i = Number(el.dataset.i);
+      draftGrants[i][el.dataset.field] = el.value;
+      if (el.dataset.field === "audience") renderGrantEditor();
+    };
+  });
+  shareGrants.querySelectorAll("input[data-uid]").forEach((el) => {
+    el.onchange = () => {
+      const i = Number(el.dataset.gi);
+      const id = el.dataset.uid;
+      const set = new Set(draftGrants[i].userIds);
+      if (el.checked) set.add(id);
+      else set.delete(id);
+      draftGrants[i].userIds = [...set];
+    };
+  });
+  shareGrants.querySelectorAll("button[data-remove]").forEach((el) => {
+    el.onclick = () => {
+      draftGrants.splice(Number(el.dataset.remove), 1);
+      renderGrantEditor();
+    };
+  });
+}
+
+document.getElementById("addGrantBtn").onclick = () => {
+  draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", userIds: [] });
+  renderGrantEditor();
+};
+
+document.getElementById("saveGrantsBtn").onclick = async () => {
+  if (!sharingFor) return;
+  showShareErr("");
+  try {
+    const grants = draftGrants.map((g) => {
+      const systems = g.systems
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const talkgroups = g.talkgroups
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((pair) => {
+          const i = pair.lastIndexOf(":");
+          if (i < 0) throw new Error(`bad talkgroup "${pair}" (use system:number)`);
+          const system = pair.slice(0, i);
+          const talkgroup = Number(pair.slice(i + 1));
+          if (!system || !Number.isInteger(talkgroup)) throw new Error(`bad talkgroup "${pair}"`);
+          return { system, talkgroup };
+        });
+      return {
+        ...(g.id ? { id: g.id } : {}),
+        audience: g.audience,
+        systems,
+        talkgroups,
+        userIds: g.audience === "users" ? g.userIds : [],
+      };
+    });
+    const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/grants`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ grants }),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    showShareOk("Sharing saved.");
+    draftGrants = (data.grants || []).map((g) => ({
+      id: g.id,
+      audience: g.audience,
+      systems: (g.systems || []).join(", "),
+      talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
+      userIds: [...(g.userIds || [])],
+    }));
+    renderGrantEditor();
+  } catch (err) {
+    showShareErr(err.message || String(err));
+  }
+};
+
+function selectedMode() {
+  const el = form.querySelector('input[name="mode"]:checked');
+  return el && el.value === "bridge" ? "bridge" : "pull";
+}
+
+function syncModeFields() {
+  const bridge = selectedMode() === "bridge";
+  document.getElementById("pullFields").hidden = bridge;
+  document.getElementById("bridgeFields").hidden = !bridge;
+  document.getElementById("address").required = !bridge;
+}
+
+for (const el of form.querySelectorAll('input[name="mode"]')) {
+  el.addEventListener("change", syncModeFields);
 }
 
 function startEdit(rec) {
@@ -63,8 +302,16 @@ function startEdit(rec) {
   idField.hidden = true;
   document.getElementById("label").value = rec.label;
   document.getElementById("id").value = rec.id;
-  document.getElementById("address").value = rec.url.replace(/^ws/, "http").replace(/\/api\/ws$/, "");
+  const mode = rec.mode === "bridge" ? "bridge" : "pull";
+  for (const el of form.querySelectorAll('input[name="mode"]')) {
+    el.checked = el.value === mode;
+  }
+  syncModeFields();
+  document.getElementById("address").value =
+    mode === "bridge" ? "" : rec.url.replace(/^ws/, "http").replace(/\/api\/ws$/, "");
   document.getElementById("token").value = "";
+  document.getElementById("rotateBridgeToken").checked = false;
+  hideBridgeConfig();
   document.getElementById("tokenHint").textContent =
     rec.hasToken
       ? "A token is already saved. Leave blank to keep it, or paste a new trp_… secret to replace it."
@@ -79,9 +326,70 @@ function clearForm() {
   cancelBtn.hidden = true;
   idField.hidden = false;
   form.reset();
+  document.querySelector('input[name="mode"][value="pull"]').checked = true;
+  syncModeFields();
+  hideBridgeConfig();
   document.getElementById("tokenHint").textContent =
     "Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.";
 }
+
+let lastBridgeConfig = null;
+
+function hideBridgeConfig() {
+  lastBridgeConfig = null;
+  document.getElementById("bridgeConfigPanel").hidden = true;
+  document.getElementById("bridgeConfigOut").textContent = "";
+}
+
+function showBridgeConfig(config) {
+  lastBridgeConfig = config;
+  const panel = document.getElementById("bridgeConfigPanel");
+  const out = document.getElementById("bridgeConfigOut");
+  out.textContent = JSON.stringify(config, null, 2);
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function triggerJsonDownload(config, filename) {
+  const blob = new Blob([JSON.stringify(config, null, 2) + "\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename || "bridge.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function downloadBridgeConfig(id) {
+  showErr("");
+  try {
+    const r = await fetch(`/api/recorders/${encodeURIComponent(id)}/bridge-config`, {
+      credentials: "same-origin",
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    showBridgeConfig(data.bridge.config);
+    triggerJsonDownload(data.bridge.config, `bridge-${id}.json`);
+    showOk(`Downloaded bridge-${id}.json`);
+  } catch (err) {
+    showErr(err.message || String(err));
+  }
+}
+
+document.getElementById("bridgeDownloadBtn").onclick = () => {
+  if (!lastBridgeConfig) return;
+  const id = lastBridgeConfig.recorderId || "bridge";
+  triggerJsonDownload(lastBridgeConfig, `bridge-${id}.json`);
+};
+
+document.getElementById("bridgeCopyBtn").onclick = async () => {
+  if (!lastBridgeConfig) return;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(lastBridgeConfig, null, 2) + "\n");
+    showOk("Copied bridge.json to clipboard.");
+  } catch {
+    showErr("Could not copy — select the text below instead.");
+  }
+};
 
 cancelBtn.onclick = () => {
   clearForm();
@@ -92,27 +400,45 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   showErr("");
   const editing = editId.value;
+  const mode = selectedMode();
   const body = {
     label: document.getElementById("label").value.trim(),
-    address: document.getElementById("address").value.trim(),
-    token: document.getElementById("token").value.trim(),
+    mode,
   };
+  if (mode === "pull") {
+    body.address = document.getElementById("address").value.trim();
+    body.token = document.getElementById("token").value.trim();
+  } else if (editing && document.getElementById("rotateBridgeToken").checked) {
+    body.rotateBridgeToken = true;
+  }
   if (!editing) {
     const id = document.getElementById("id").value.trim();
     if (id) body.id = id;
-  } else {
+  } else if (mode === "pull") {
     body.keepToken = !body.token;
   }
   try {
     const r = await fetch(editing ? `/api/recorders/${encodeURIComponent(editing)}` : "/api/recorders", {
       method: editing ? "PUT" : "POST",
       headers: { "content-type": "application/json" },
+      credentials: "same-origin",
       body: JSON.stringify(body),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
-    clearForm();
-    showOk(editing ? "Saved." : "Added — watch for “connected” above.");
+    if (data.bridge?.config) {
+      showBridgeConfig(data.bridge.config);
+      triggerJsonDownload(data.bridge.config, `bridge-${data.bridge.config.recorderId || "bridge"}.json`);
+      showOk(
+        editing
+          ? "Saved — bridge.json downloaded (also shown below)."
+          : "Added — bridge.json downloaded. Put it on the TRP machine and start the bridge agent.",
+      );
+    } else {
+      hideBridgeConfig();
+      clearForm();
+      showOk(editing ? "Saved." : "Added — watch for “connected” above.");
+    }
     await load();
   } catch (err) {
     showErr(err.message || String(err));
@@ -121,13 +447,17 @@ form.onsubmit = async (e) => {
 
 async function remove(id) {
   if (!confirm(`Remove recorder “${id}”? Listeners will lose its talkgroups.`)) return;
-  const r = await fetch(`/api/recorders/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const r = await fetch(`/api/recorders/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" });
   const data = await r.json();
   if (!r.ok) {
     showErr(data.error || r.statusText);
     return;
   }
   showOk("Removed.");
+  if (sharingFor?.id === id) {
+    sharePanel.hidden = true;
+    sharingFor = null;
+  }
   await load();
 }
 
@@ -139,5 +469,7 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-load().catch((e) => showErr(e.message));
+syncModeFields();
+await loadMe();
+await load();
 setInterval(() => load().catch(() => {}), 5000);

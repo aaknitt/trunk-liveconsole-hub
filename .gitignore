@@ -1,8 +1,12 @@
 node_modules/
 dist/
+public/assets/
 config.json
+bridge/bridge.json
+data/
 .env
 .env.*
+!.env.example
 *.log
 .DS_Store
 coverage/

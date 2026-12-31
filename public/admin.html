@@ -14,21 +14,21 @@
       <nav>
         <a href="/">Listen</a>
         <a href="/admin"><strong>Admin</strong></a>
+        <a href="/auth/login" id="signInLink" hidden>Sign in</a>
+        <a href="/auth/logout" id="signOutLink" hidden>Sign out</a>
       </nav>
     </header>
 
-    <p class="lead">
-      Add each Trunk Recorder Pro you want this hub to pull from. Single-user for now — anyone who can
+    <p class="lead" id="lead">
+      Add each Trunk Recorder Pro you want this hub to pull from. With auth off, anyone who can
       open this page can change the list (run the hub only on a trusted network or Tailnet).
     </p>
 
     <div class="callout">
-      <strong>On each recorder, check:</strong>
+      <strong>Two ways to attach a recorder:</strong>
       <ol>
-        <li>The hub computer can reach it (same LAN, Tailscale IP, or hostname).</li>
-        <li>If <em>Signing in</em> is on: create a <strong>View</strong> (listen) user token in Setup → Access, copy the <code>trp_…</code> secret once.</li>
-        <li>If signing in is off: leave the token blank.</li>
-        <li>Paste the recorder’s <strong>web address</strong> as you open it in a browser (for example <code>http://100.x.x.x:8080</code>). The hub turns that into the WebSocket API path for you.</li>
+        <li><strong>Pull</strong> — hub dials the recorder (LAN, Tailscale, or Cloudflare Tunnel). Paste the dashboard URL; optional View token.</li>
+        <li><strong>Bridge</strong> — recorder runs the outbound <code>bridge/</code> agent (no inbound ports). Admin gives you a JSON config; leave TRP on localhost.</li>
       </ol>
     </div>
 
@@ -38,7 +38,7 @@
       <p class="empty" id="empty" hidden>No recorders yet — add one below.</p>
     </div>
 
-    <div class="panel">
+    <div class="panel" id="formPanel">
       <h3 id="formTitle">Add a recorder</h3>
       <form id="form" class="grid">
         <input type="hidden" id="editId" value="" />
@@ -52,16 +52,33 @@
           <input id="id" maxlength="40" placeholder="home" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" />
         </label>
         <p class="hint">Stable key for this hub. Leave blank to generate from the name. Must be unique here.</p>
-        <label class="field">
-          Recorder address
-          <input id="address" required placeholder="http://192.168.1.10:8080" autocomplete="off" />
-        </label>
-        <p class="hint">Same URL you use for the Trunk Recorder Pro dashboard. <code>https://</code> becomes a secure WebSocket.</p>
-        <label class="field">
-          Access token (if signing in is on)
-          <input id="token" type="password" placeholder="trp_…" autocomplete="off" />
-        </label>
-        <p class="hint" id="tokenHint">Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.</p>
+        <fieldset class="field">
+          <legend>Connection</legend>
+          <label><input type="radio" name="mode" value="pull" checked /> Pull (hub dials TRP)</label>
+          <label><input type="radio" name="mode" value="bridge" /> Bridge (TRP dials hub)</label>
+        </fieldset>
+        <div id="pullFields">
+          <label class="field">
+            Recorder address
+            <input id="address" placeholder="http://192.168.1.10:8080" autocomplete="off" />
+          </label>
+          <p class="hint">Same URL you use for the Trunk Recorder Pro dashboard. <code>https://</code> becomes a secure WebSocket.</p>
+          <label class="field">
+            Access token (if signing in is on)
+            <input id="token" type="password" placeholder="trp_…" autocomplete="off" />
+          </label>
+          <p class="hint" id="tokenHint">Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.</p>
+        </div>
+        <div id="bridgeFields" hidden>
+          <p class="hint">
+            Save to create the join token, then use <strong>Download bridge.json</strong> (also on each bridge
+            recorder in the list). Put that file on the TRP machine and run the bridge agent.
+            Check “Rotate” when editing only if you need a new token (invalidates the old one).
+          </p>
+          <label class="field">
+            <input type="checkbox" id="rotateBridgeToken" /> Rotate bridge join token
+          </label>
+        </div>
         <div class="row">
           <button class="btn primary" type="submit" id="saveBtn">Add recorder</button>
           <button class="btn" type="button" id="cancelBtn" hidden>Cancel</button>
@@ -69,6 +86,30 @@
         <p class="err" id="err" hidden></p>
         <p class="ok-msg" id="ok" hidden></p>
       </form>
+      <div id="bridgeConfigPanel" class="panel" hidden style="margin-top:12px">
+        <h3>bridge.json</h3>
+        <p class="hint">Save this on the recorder PC next to the bridge agent. Fill in <code>trpToken</code> if TRP signing-in is on.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn primary" type="button" id="bridgeDownloadBtn">Download bridge.json</button>
+          <button class="btn" type="button" id="bridgeCopyBtn">Copy</button>
+        </div>
+        <pre id="bridgeConfigOut" style="white-space:pre-wrap;background:#111;color:#ddd;padding:12px;border-radius:8px;margin:0;overflow:auto;max-height:280px"></pre>
+      </div>
+    </div>
+
+    <div class="panel" id="sharePanel" hidden>
+      <h3 id="shareTitle">Sharing</h3>
+      <p class="hint">
+        Only the instance owner can change these rules. Grants stack: public, all logged-in users,
+        and certain users. Empty systems and talkgroups means the whole recorder.
+      </p>
+      <div id="shareGrants"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="button" id="addGrantBtn">Add grant</button>
+        <button class="btn primary" type="button" id="saveGrantsBtn">Save sharing</button>
+      </div>
+      <p class="err" id="shareErr" hidden></p>
+      <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
   <script src="/admin.js" type="module"></script>
