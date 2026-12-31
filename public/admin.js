@@ -570,29 +570,17 @@ function renderPeople() {
 }
 
 function copyPersonScope(index) {
-  const src = sharePeople[index];
-  const which = prompt('Copy scope to: type "email" or "invite"', "email");
-  if (!which) return;
-  const w = which.trim().toLowerCase();
-  if (w === "email") {
-    const emails = prompt("Email(s), comma-separated", "");
-    if (emails == null) return;
-    for (const email of emails.split(",").map((s) => s.trim()).filter(Boolean)) {
-      sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(src.tree) });
-    }
-  } else if (w === "invite") {
-    const labels = prompt("Notes for each invite, comma-separated", src.label || "Friend");
-    if (labels == null) return;
-    const list = labels.split(",").map((s) => s.trim()).filter(Boolean);
-    if (!list.length) list.push("");
-    for (const label of list) {
-      sharePeople.push({ kind: "invite", label, tree: cloneTree(src.tree) });
-    }
-  } else {
-    showShareErr('Enter "email" or "invite"');
-    return;
-  }
-  renderSharingUi();
+  openShareComposer({
+    mode: "copy",
+    copyFrom: index,
+    title: "Copy scope to…",
+    hint: "Choose email or invite, then enter one or more values (comma-separated).",
+    showKind: true,
+    fieldLabel: "Emails or notes",
+    placeholder: "friend@example.com  or  Dan Discord",
+    defaultValue: sharePeople[index]?.label || "",
+    okLabel: "Copy",
+  });
 }
 
 async function createInviteFromPerson(index) {
@@ -725,31 +713,125 @@ async function loadSharing() {
   renderSharingUi();
 }
 
-document.getElementById("addEmailBtn").onclick = () => {
-  const emails = prompt("Email(s) to add, comma-separated", "");
-  if (emails == null) return;
-  const list = emails.split(",").map((s) => s.trim()).filter(Boolean);
-  const base = cloneTree(sharePublicTree);
-  // Start individuals unchecked unless copying — use empty trees.
-  const empty = scopesToTree({});
-  for (const email of list) {
-    sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(empty) });
+/** Inline composer card — replaces browser prompt() for add/copy. */
+let shareComposerState = null;
+
+function hideShareComposer() {
+  shareComposerState = null;
+  document.getElementById("shareComposer").hidden = true;
+}
+
+function openShareComposer(opts) {
+  shareComposerState = opts;
+  const card = document.getElementById("shareComposer");
+  document.getElementById("shareComposerTitle").textContent = opts.title;
+  document.getElementById("shareComposerHint").textContent = opts.hint || "";
+  document.getElementById("shareComposerKindRow").hidden = !opts.showKind;
+  document.getElementById("shareComposerFieldName").textContent = opts.fieldLabel;
+  const input = document.getElementById("shareComposerInput");
+  input.placeholder = opts.placeholder || "";
+  input.value = opts.defaultValue || "";
+  document.getElementById("shareComposerOk").textContent = opts.okLabel || "Add";
+  if (opts.showKind) {
+    const kind = opts.defaultKind || "email";
+    for (const el of document.querySelectorAll('input[name="shareComposerKind"]')) {
+      el.checked = el.value === kind;
+    }
   }
-  void base;
-  if (list.length) renderSharingUi();
+  card.hidden = false;
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  input.focus();
+  input.select();
+}
+
+function selectedComposerKind() {
+  const el = document.querySelector('input[name="shareComposerKind"]:checked');
+  return el ? el.value : "email";
+}
+
+function applyShareComposer() {
+  if (!shareComposerState) return;
+  const raw = document.getElementById("shareComposerInput").value;
+  const list = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const mode = shareComposerState.mode;
+  const empty = scopesToTree({});
+
+  if (mode === "email") {
+    if (!list.length) {
+      showShareErr("Enter at least one email");
+      return;
+    }
+    for (const email of list) {
+      sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(empty) });
+    }
+  } else if (mode === "invite") {
+    const notes = list.length ? list : [""];
+    for (const label of notes) {
+      sharePeople.push({ kind: "invite", label, tree: cloneTree(empty) });
+    }
+  } else if (mode === "copy") {
+    const src = sharePeople[shareComposerState.copyFrom];
+    if (!src) {
+      showShareErr("Source person not found");
+      return;
+    }
+    const kind = selectedComposerKind();
+    if (kind === "email") {
+      if (!list.length) {
+        showShareErr("Enter at least one email");
+        return;
+      }
+      for (const email of list) {
+        sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(src.tree) });
+      }
+    } else {
+      const notes = list.length ? list : [src.label || ""];
+      for (const label of notes) {
+        sharePeople.push({ kind: "invite", label, tree: cloneTree(src.tree) });
+      }
+    }
+  }
+  hideShareComposer();
+  showShareErr("");
+  renderSharingUi();
+}
+
+document.getElementById("addEmailBtn").onclick = () => {
+  openShareComposer({
+    mode: "email",
+    title: "Add email",
+    hint: "One or more addresses, comma-separated. Each gets its own access tree below.",
+    showKind: false,
+    fieldLabel: "Email(s)",
+    placeholder: "friend@example.com, other@example.com",
+    okLabel: "Add",
+  });
 };
 
 document.getElementById("addInviteBtn").onclick = () => {
-  const labels = prompt("Notes for each invite, comma-separated", "");
-  if (labels == null) return;
-  const list = labels.split(",").map((s) => s.trim()).filter(Boolean);
-  if (!list.length) list.push("");
-  const empty = scopesToTree({});
-  for (const label of list) {
-    sharePeople.push({ kind: "invite", label, tree: cloneTree(empty) });
-  }
-  renderSharingUi();
+  openShareComposer({
+    mode: "invite",
+    title: "Add invite link",
+    hint: "Short notes so you can tell unused links apart (comma-separated for several).",
+    showKind: false,
+    fieldLabel: "Note(s)",
+    placeholder: "Dan Discord, Sarah SMS",
+    okLabel: "Add",
+  });
 };
+
+document.getElementById("shareComposerOk").onclick = () => applyShareComposer();
+document.getElementById("shareComposerCancel").onclick = () => hideShareComposer();
+document.getElementById("shareComposerInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyShareComposer();
+  }
+  if (e.key === "Escape") hideShareComposer();
+});
 
 document.getElementById("saveSharingBtn").onclick = async () => {
   showShareErr("");

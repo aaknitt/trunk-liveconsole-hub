@@ -146,6 +146,21 @@
           row becomes their email and keeps the note.
         </p>
         <div id="sharePeople"></div>
+        <div id="shareComposer" class="share-composer" hidden>
+          <h4 id="shareComposerTitle">Add</h4>
+          <p class="hint" id="shareComposerHint"></p>
+          <div class="row" id="shareComposerKindRow" hidden style="margin-bottom:8px">
+            <label class="share-node-row"><input type="radio" name="shareComposerKind" value="email" checked /> Email</label>
+            <label class="share-node-row"><input type="radio" name="shareComposerKind" value="invite" /> Invite link</label>
+          </div>
+          <label class="field"><span id="shareComposerFieldName">Value</span>
+            <input id="shareComposerInput" autocomplete="off" />
+          </label>
+          <div class="row" style="margin-top:10px">
+            <button class="btn primary" type="button" id="shareComposerOk">Add</button>
+            <button class="btn" type="button" id="shareComposerCancel">Cancel</button>
+          </div>
+        </div>
         <div class="row" style="margin-top:12px">
           <button class="btn" type="button" id="addEmailBtn">Add email</button>
           <button class="btn" type="button" id="addInviteBtn">Add invite link</button>
@@ -159,6 +174,6 @@
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js?v=12" type="module"></script>
+  <script src="/admin.js?v=13" type="module"></script>
 </body>
 </html>
