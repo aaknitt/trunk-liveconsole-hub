@@ -6,7 +6,7 @@ import {
   anonymousPrincipal,
 } from "./acl.js";
 import { mergeCatalog, type Catalog } from "./catalog.js";
-import { recorderPublic, saveConfig, type HubConfig, type RecorderConfig } from "./config.js";
+import { recorderPublic, type HubConfig, type RecorderConfig } from "./config.js";
 import {
   filterMatches,
   groupByRecorder,
@@ -41,14 +41,13 @@ export class Hub {
   private clients = new Map<string, ClientSession>();
   private catalog: Catalog = { systems: [], talkgroups: [], recorders: [] };
   private catalogVersion = 0;
-  private persistPath: string;
 
   constructor(
     readonly config: HubConfig,
     readonly store: HubStore,
-    persistPath = process.env.HUB_CONFIG ?? "config.json",
   ) {
-    this.persistPath = persistPath;
+    // Recorders live in SQLite; config.recorders is the in-memory working set.
+    config.recorders = store.listRecorders();
     for (const r of config.recorders) {
       this.store.ensureDefaultGrant(r.id);
       this.attachUpstream(r);
@@ -118,7 +117,7 @@ export class Hub {
     return !!r && r.ownerId === userId;
   }
 
-  /** Add or replace a recorder; persists config and (re)connects. */
+  /** Add or replace a recorder; persists to SQLite and (re)connects. */
   upsertRecorder(rec: RecorderConfig): void {
     const existing = this.config.recorders.findIndex((r) => r.id === rec.id);
     if (existing >= 0) {
@@ -131,7 +130,7 @@ export class Hub {
       this.config.recorders.push(rec);
       this.store.ensureDefaultGrant(rec.id);
     }
-    this.persist();
+    this.store.upsertRecorder(this.config.recorders.find((r) => r.id === rec.id)!);
 
     const old = this.upstreams.get(rec.id);
     if (old) {
@@ -162,7 +161,7 @@ export class Hub {
     const i = this.config.recorders.findIndex((r) => r.id === id);
     if (i < 0) return false;
     this.config.recorders.splice(i, 1);
-    this.persist();
+    this.store.removeRecorder(id);
     this.store.removeGrants(id);
     const up = this.upstreams.get(id);
     if (up) {
@@ -299,10 +298,6 @@ export class Hub {
       });
     }
     client.sendJson({ type: "callsResult", id: reqId, recorder, ...result, entries });
-  }
-
-  private persist(): void {
-    saveConfig(this.config, this.persistPath);
   }
 
   private attachUpstream(r: RecorderConfig): TrpUpstream {

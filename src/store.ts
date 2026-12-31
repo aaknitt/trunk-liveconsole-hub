@@ -1,12 +1,14 @@
 /**
- * Durable hub state: users, share grants, private presets, session secret.
- * JSON file with atomic replace (SQLite-shaped tables; swap later if needed).
+ * Durable hub state in SQLite: recorders, users, share grants, presets, sessions.
+ * Migrates once from legacy `data/hub-store.json` and `config.json` recorders.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { defaultPublicGrant, type ShareGrant } from "./acl.js";
+import { parseRecorder, type RecorderConfig } from "./config.js";
 
 export interface HubUser {
   id: string;
@@ -25,70 +27,210 @@ export interface UserPreset {
   saved: number;
 }
 
-interface StoreData {
-  version: 1;
-  sessionSecret: string;
-  users: HubUser[];
-  grants: ShareGrant[];
-  presets: UserPreset[];
-  /** Opaque session id → user id + expiry. */
-  sessions: { id: string; userId: string; expiresAt: number }[];
-}
-
-function empty(secret?: string): StoreData {
-  return {
-    version: 1,
-    sessionSecret: secret || randomBytes(32).toString("hex"),
-    users: [],
-    grants: [],
-    presets: [],
-    sessions: [],
-  };
+interface LegacyStoreData {
+  version?: number;
+  sessionSecret?: string;
+  users?: HubUser[];
+  grants?: ShareGrant[];
+  presets?: UserPreset[];
+  sessions?: { id: string; userId: string; expiresAt: number }[];
 }
 
 export class HubStore {
-  private data: StoreData;
+  private db: Database.Database;
   private path: string;
+  private legacyJsonPath: string;
 
-  constructor(path = process.env.HUB_STORE ?? "data/hub-store.json") {
+  constructor(path = process.env.HUB_STORE ?? "data/hub.sqlite") {
     this.path = resolve(path);
-    if (existsSync(this.path)) {
-      const raw = JSON.parse(readFileSync(this.path, "utf8")) as StoreData;
-      this.data = {
-        version: 1,
-        sessionSecret: typeof raw.sessionSecret === "string" && raw.sessionSecret ? raw.sessionSecret : randomBytes(32).toString("hex"),
-        users: Array.isArray(raw.users) ? raw.users : [],
-        grants: Array.isArray(raw.grants) ? raw.grants : [],
-        presets: Array.isArray(raw.presets) ? raw.presets : [],
-        sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
-      };
-    } else {
-      this.data = empty();
-      this.persist();
-    }
+    const dir = dirname(this.path);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+
+    // Legacy JSON path: same dir, old filename (or HUB_STORE_JSON override).
+    this.legacyJsonPath = process.env.HUB_STORE_JSON
+      ? resolve(process.env.HUB_STORE_JSON)
+      : resolve(dir, "hub-store.json");
+
+    this.db = new Database(this.path);
+    this.db.pragma("journal_mode = WAL");
+    this.db.pragma("foreign_keys = ON");
+    this.migrateSchema();
+    this.migrateFromLegacyJson();
+  }
+
+  close(): void {
+    this.db.close();
   }
 
   get sessionSecret(): string {
-    return this.data.sessionSecret;
+    const row = this.db.prepare(`SELECT value FROM meta WHERE key = 'sessionSecret'`).get() as
+      | { value: string }
+      | undefined;
+    if (row?.value) return row.value;
+    const secret = randomBytes(32).toString("hex");
+    this.db.prepare(`INSERT INTO meta (key, value) VALUES ('sessionSecret', ?)`).run(secret);
+    return secret;
+  }
+
+  // ── recorders ────────────────────────────────────────────────────────────
+
+  listRecorders(): RecorderConfig[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, label, mode, url, token, bridge_token AS bridgeToken, owner_id AS ownerId
+         FROM recorders ORDER BY id`,
+      )
+      .all() as Array<{
+      id: string;
+      label: string | null;
+      mode: string;
+      url: string;
+      token: string | null;
+      bridgeToken: string | null;
+      ownerId: string | null;
+    }>;
+    const seen = new Set<string>();
+    return rows.map((r, i) =>
+      parseRecorder(
+        {
+          id: r.id,
+          ...(r.label ? { label: r.label } : {}),
+          mode: r.mode === "bridge" ? "bridge" : "pull",
+          url: r.url,
+          ...(r.token ? { token: r.token } : {}),
+          ...(r.bridgeToken ? { bridgeToken: r.bridgeToken } : {}),
+          ...(r.ownerId ? { ownerId: r.ownerId } : {}),
+        },
+        i,
+        seen,
+      ),
+    );
+  }
+
+  recorderById(id: string): RecorderConfig | undefined {
+    return this.listRecorders().find((r) => r.id === id);
+  }
+
+  upsertRecorder(rec: RecorderConfig): void {
+    const mode = rec.mode === "bridge" ? "bridge" : "pull";
+    this.db
+      .prepare(
+        `INSERT INTO recorders (id, label, mode, url, token, bridge_token, owner_id)
+         VALUES (@id, @label, @mode, @url, @token, @bridgeToken, @ownerId)
+         ON CONFLICT(id) DO UPDATE SET
+           label = excluded.label,
+           mode = excluded.mode,
+           url = excluded.url,
+           token = excluded.token,
+           bridge_token = excluded.bridge_token,
+           owner_id = COALESCE(excluded.owner_id, recorders.owner_id)`,
+      )
+      .run({
+        id: rec.id,
+        label: rec.label ?? null,
+        mode,
+        url: rec.url,
+        token: rec.token ?? null,
+        bridgeToken: rec.bridgeToken ?? null,
+        ownerId: rec.ownerId ?? null,
+      });
+  }
+
+  removeRecorder(id: string): boolean {
+    const info = this.db.prepare(`DELETE FROM recorders WHERE id = ?`).run(id);
+    return info.changes > 0;
+  }
+
+  /**
+   * One-shot import of recorders from config.json when the DB table is empty.
+   * Returns how many were imported.
+   */
+  importRecordersIfEmpty(recorders: RecorderConfig[]): number {
+    const count = (
+      this.db.prepare(`SELECT COUNT(*) AS n FROM recorders`).get() as { n: number }
+    ).n;
+    if (count > 0 || !recorders.length) return 0;
+    const tx = this.db.transaction((list: RecorderConfig[]) => {
+      for (const r of list) {
+        this.upsertRecorder(r);
+        this.ensureDefaultGrant(r.id);
+      }
+    });
+    tx(recorders);
+    return recorders.length;
   }
 
   // ── users ────────────────────────────────────────────────────────────────
 
   listUsers(): HubUser[] {
-    return [...this.data.users].sort((a, b) => a.email.localeCompare(b.email));
+    const rows = this.db
+      .prepare(
+        `SELECT id, sub, email, name, hub_admin AS hubAdmin, created_at AS createdAt
+         FROM users ORDER BY email`,
+      )
+      .all() as Array<{
+      id: string;
+      sub: string;
+      email: string;
+      name: string;
+      hubAdmin: number;
+      createdAt: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      sub: r.sub,
+      email: r.email,
+      name: r.name,
+      hubAdmin: !!r.hubAdmin,
+      createdAt: r.createdAt,
+    }));
   }
 
   userById(id: string): HubUser | undefined {
-    return this.data.users.find((u) => u.id === id);
+    return this.listUsers().find((u) => u.id === id);
   }
 
   userBySub(sub: string): HubUser | undefined {
-    return this.data.users.find((u) => u.sub === sub);
+    const row = this.db
+      .prepare(
+        `SELECT id, sub, email, name, hub_admin AS hubAdmin, created_at AS createdAt
+         FROM users WHERE sub = ?`,
+      )
+      .get(sub) as
+      | { id: string; sub: string; email: string; name: string; hubAdmin: number; createdAt: number }
+      | undefined;
+    return row
+      ? {
+          id: row.id,
+          sub: row.sub,
+          email: row.email,
+          name: row.name,
+          hubAdmin: !!row.hubAdmin,
+          createdAt: row.createdAt,
+        }
+      : undefined;
   }
 
   userByEmail(email: string): HubUser | undefined {
     const e = email.trim().toLowerCase();
-    return this.data.users.find((u) => u.email.toLowerCase() === e);
+    const row = this.db
+      .prepare(
+        `SELECT id, sub, email, name, hub_admin AS hubAdmin, created_at AS createdAt
+         FROM users WHERE lower(email) = ?`,
+      )
+      .get(e) as
+      | { id: string; sub: string; email: string; name: string; hubAdmin: number; createdAt: number }
+      | undefined;
+    return row
+      ? {
+          id: row.id,
+          sub: row.sub,
+          email: row.email,
+          name: row.name,
+          hubAdmin: !!row.hubAdmin,
+          createdAt: row.createdAt,
+        }
+      : undefined;
   }
 
   /** Upsert from OIDC claims; promote to hubAdmin when email is in admins. */
@@ -97,12 +239,14 @@ export class HubStore {
     const existing = this.userBySub(opts.sub) ?? this.userByEmail(email);
     const wantAdmin = opts.adminEmails.some((a) => a.trim().toLowerCase() === email);
     if (existing) {
-      existing.sub = opts.sub;
-      existing.email = email;
-      if (opts.name) existing.name = opts.name;
-      if (wantAdmin) existing.hubAdmin = true;
-      this.persist();
-      return existing;
+      const hubAdmin = existing.hubAdmin || wantAdmin;
+      const name = opts.name?.trim() || existing.name;
+      this.db
+        .prepare(
+          `UPDATE users SET sub = ?, email = ?, name = ?, hub_admin = ? WHERE id = ?`,
+        )
+        .run(opts.sub, email, name, hubAdmin ? 1 : 0, existing.id);
+      return { ...existing, sub: opts.sub, email, name, hubAdmin };
     }
     const user: HubUser = {
       id: randomUUID(),
@@ -112,8 +256,12 @@ export class HubStore {
       hubAdmin: wantAdmin,
       createdAt: Date.now(),
     };
-    this.data.users.push(user);
-    this.persist();
+    this.db
+      .prepare(
+        `INSERT INTO users (id, sub, email, name, hub_admin, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(user.id, user.sub, user.email, user.name, user.hubAdmin ? 1 : 0, user.createdAt);
     return user;
   }
 
@@ -122,107 +270,278 @@ export class HubStore {
   createSession(userId: string, ttlMs = 30 * 24 * 60 * 60 * 1000): string {
     this.gcSessions();
     const id = randomBytes(24).toString("base64url");
-    this.data.sessions.push({ id, userId, expiresAt: Date.now() + ttlMs });
-    this.persist();
+    this.db
+      .prepare(`INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`)
+      .run(id, userId, Date.now() + ttlMs);
     return id;
   }
 
   sessionUser(sessionId: string | undefined): HubUser | undefined {
     if (!sessionId) return undefined;
     this.gcSessions();
-    const s = this.data.sessions.find((x) => x.id === sessionId && x.expiresAt > Date.now());
-    return s ? this.userById(s.userId) : undefined;
+    const row = this.db
+      .prepare(`SELECT user_id AS userId FROM sessions WHERE id = ? AND expires_at > ?`)
+      .get(sessionId, Date.now()) as { userId: string } | undefined;
+    return row ? this.userById(row.userId) : undefined;
   }
 
   destroySession(sessionId: string): void {
-    this.data.sessions = this.data.sessions.filter((s) => s.id !== sessionId);
-    this.persist();
+    this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(sessionId);
   }
 
   private gcSessions(): void {
-    const now = Date.now();
-    const before = this.data.sessions.length;
-    this.data.sessions = this.data.sessions.filter((s) => s.expiresAt > now);
-    if (this.data.sessions.length !== before) this.persist();
+    this.db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(Date.now());
   }
 
   // ── grants ───────────────────────────────────────────────────────────────
 
   grantsFor(recorderId?: string): ShareGrant[] {
-    return recorderId ? this.data.grants.filter((g) => g.recorderId === recorderId) : [...this.data.grants];
+    return recorderId
+      ? this.allGrants().filter((g) => g.recorderId === recorderId)
+      : this.allGrants();
   }
 
   allGrants(): ShareGrant[] {
-    return [...this.data.grants];
+    const rows = this.db
+      .prepare(
+        `SELECT id, recorder_id AS recorderId, audience, systems_json AS systems,
+                talkgroups_json AS talkgroups, user_ids_json AS userIds
+         FROM grants ORDER BY recorder_id, id`,
+      )
+      .all() as Array<{
+      id: string;
+      recorderId: string;
+      audience: string;
+      systems: string;
+      talkgroups: string;
+      userIds: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      recorderId: r.recorderId,
+      audience: r.audience as ShareGrant["audience"],
+      systems: JSON.parse(r.systems) as string[],
+      talkgroups: JSON.parse(r.talkgroups) as ShareGrant["talkgroups"],
+      userIds: JSON.parse(r.userIds) as string[],
+    }));
   }
 
   /** Ensure a new recorder has the default public full grant. */
   ensureDefaultGrant(recorderId: string): void {
-    if (this.data.grants.some((g) => g.recorderId === recorderId)) return;
-    this.data.grants.push(defaultPublicGrant(recorderId));
-    this.persist();
+    const n = (
+      this.db.prepare(`SELECT COUNT(*) AS n FROM grants WHERE recorder_id = ?`).get(recorderId) as {
+        n: number;
+      }
+    ).n;
+    if (n > 0) return;
+    this.insertGrant(defaultPublicGrant(recorderId));
   }
 
   setGrants(recorderId: string, grants: ShareGrant[]): void {
-    this.data.grants = this.data.grants.filter((g) => g.recorderId !== recorderId);
-    for (const g of grants) {
-      this.data.grants.push({
-        ...g,
-        id: g.id || randomUUID(),
-        recorderId,
-        systems: [...g.systems],
-        talkgroups: g.talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
-        userIds: [...g.userIds],
-      });
-    }
-    if (!this.data.grants.some((g) => g.recorderId === recorderId)) {
-      this.data.grants.push(defaultPublicGrant(recorderId));
-    }
-    this.persist();
+    const tx = this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM grants WHERE recorder_id = ?`).run(recorderId);
+      for (const g of grants) {
+        this.insertGrant({
+          ...g,
+          id: g.id || randomUUID(),
+          recorderId,
+          systems: [...g.systems],
+          talkgroups: g.talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
+          userIds: [...g.userIds],
+        });
+      }
+      const n = (
+        this.db.prepare(`SELECT COUNT(*) AS n FROM grants WHERE recorder_id = ?`).get(recorderId) as {
+          n: number;
+        }
+      ).n;
+      if (n === 0) this.insertGrant(defaultPublicGrant(recorderId));
+    });
+    tx();
   }
 
   removeGrants(recorderId: string): void {
-    this.data.grants = this.data.grants.filter((g) => g.recorderId !== recorderId);
-    this.persist();
+    this.db.prepare(`DELETE FROM grants WHERE recorder_id = ?`).run(recorderId);
+  }
+
+  private insertGrant(g: ShareGrant): void {
+    this.db
+      .prepare(
+        `INSERT INTO grants (id, recorder_id, audience, systems_json, talkgroups_json, user_ids_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        g.id,
+        g.recorderId,
+        g.audience,
+        JSON.stringify(g.systems),
+        JSON.stringify(g.talkgroups),
+        JSON.stringify(g.userIds),
+      );
   }
 
   // ── presets (private per user) ───────────────────────────────────────────
 
   listPresets(userId: string): UserPreset[] {
-    return this.data.presets.filter((p) => p.userId === userId).sort((a, b) => b.saved - a.saved);
+    const rows = this.db
+      .prepare(
+        `SELECT user_id AS userId, name, layout_json AS layout, saved
+         FROM presets WHERE user_id = ? ORDER BY saved DESC`,
+      )
+      .all(userId) as Array<{ userId: string; name: string; layout: string; saved: number }>;
+    return rows.map((r) => ({
+      userId: r.userId,
+      name: r.name,
+      layout: JSON.parse(r.layout) as unknown,
+      saved: r.saved,
+    }));
   }
 
   savePreset(userId: string, name: string, layout: unknown): UserPreset {
     const n = name.trim();
     if (!n) throw new Error("preset name required");
-    const rest = this.data.presets.filter((p) => !(p.userId === userId && p.name === n));
     const row: UserPreset = { userId, name: n, layout, saved: Date.now() };
-    rest.push(row);
-    const mine = rest.filter((p) => p.userId === userId);
-    if (mine.length > 50) {
-      mine.sort((a, b) => b.saved - a.saved);
-      const keep = new Set(mine.slice(0, 50).map((p) => p.name));
-      this.data.presets = rest.filter((p) => p.userId !== userId || keep.has(p.name));
-    } else {
-      this.data.presets = rest;
-    }
-    this.persist();
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO presets (user_id, name, layout_json, saved)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, name) DO UPDATE SET layout_json = excluded.layout_json, saved = excluded.saved`,
+        )
+        .run(userId, n, JSON.stringify(layout), row.saved);
+      const mine = this.db
+        .prepare(`SELECT name, saved FROM presets WHERE user_id = ? ORDER BY saved DESC`)
+        .all(userId) as Array<{ name: string; saved: number }>;
+      if (mine.length > 50) {
+        const drop = mine.slice(50).map((p) => p.name);
+        const del = this.db.prepare(`DELETE FROM presets WHERE user_id = ? AND name = ?`);
+        for (const name of drop) del.run(userId, name);
+      }
+    });
+    tx();
     return row;
   }
 
   deletePreset(userId: string, name: string): boolean {
-    const before = this.data.presets.length;
-    this.data.presets = this.data.presets.filter((p) => !(p.userId === userId && p.name === name));
-    if (this.data.presets.length === before) return false;
-    this.persist();
-    return true;
+    const info = this.db
+      .prepare(`DELETE FROM presets WHERE user_id = ? AND name = ?`)
+      .run(userId, name);
+    return info.changes > 0;
   }
 
-  private persist(): void {
-    const dir = dirname(this.path);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.data, null, 2)}\n`, "utf8");
-    renameSync(tmp, this.path);
+  // ── schema + legacy migration ────────────────────────────────────────────
+
+  private migrateSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recorders (
+        id TEXT PRIMARY KEY,
+        label TEXT,
+        mode TEXT NOT NULL DEFAULT 'pull',
+        url TEXT NOT NULL,
+        token TEXT,
+        bridge_token TEXT,
+        owner_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        sub TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        hub_admin INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS users_email ON users(email);
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+      CREATE TABLE IF NOT EXISTS grants (
+        id TEXT PRIMARY KEY,
+        recorder_id TEXT NOT NULL,
+        audience TEXT NOT NULL,
+        systems_json TEXT NOT NULL,
+        talkgroups_json TEXT NOT NULL,
+        user_ids_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS grants_recorder ON grants(recorder_id);
+      CREATE TABLE IF NOT EXISTS presets (
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        layout_json TEXT NOT NULL,
+        saved INTEGER NOT NULL,
+        PRIMARY KEY (user_id, name)
+      );
+    `);
+  }
+
+  private migrateFromLegacyJson(): void {
+    if (!existsSync(this.legacyJsonPath)) return;
+    const userCount = (this.db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
+    const grantCount = (this.db.prepare(`SELECT COUNT(*) AS n FROM grants`).get() as { n: number }).n;
+    if (userCount > 0 || grantCount > 0) {
+      // Already have SQLite data — leave the JSON alone (operator can delete).
+      return;
+    }
+    let raw: LegacyStoreData;
+    try {
+      raw = JSON.parse(readFileSync(this.legacyJsonPath, "utf8")) as LegacyStoreData;
+    } catch {
+      return;
+    }
+    const tx = this.db.transaction(() => {
+      if (typeof raw.sessionSecret === "string" && raw.sessionSecret) {
+        this.db
+          .prepare(
+            `INSERT INTO meta (key, value) VALUES ('sessionSecret', ?)
+             ON CONFLICT(key) DO NOTHING`,
+          )
+          .run(raw.sessionSecret);
+      }
+      for (const u of raw.users ?? []) {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO users (id, sub, email, name, hub_admin, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(u.id, u.sub, u.email, u.name, u.hubAdmin ? 1 : 0, u.createdAt);
+      }
+      for (const s of raw.sessions ?? []) {
+        this.db
+          .prepare(`INSERT OR IGNORE INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`)
+          .run(s.id, s.userId, s.expiresAt);
+      }
+      for (const g of raw.grants ?? []) {
+        this.insertGrant({
+          id: g.id,
+          recorderId: g.recorderId,
+          audience: g.audience,
+          systems: [...(g.systems ?? [])],
+          talkgroups: (g.talkgroups ?? []).map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
+          userIds: [...(g.userIds ?? [])],
+        });
+      }
+      for (const p of raw.presets ?? []) {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO presets (user_id, name, layout_json, saved) VALUES (?, ?, ?, ?)`,
+          )
+          .run(p.userId, p.name, JSON.stringify(p.layout), p.saved);
+      }
+    });
+    tx();
+    // Rename legacy file so we don't re-import; keep a backup.
+    try {
+      const bak = `${this.legacyJsonPath}.migrated`;
+      if (existsSync(bak)) unlinkSync(bak);
+      renameSync(this.legacyJsonPath, bak);
+    } catch {
+      /* leave JSON in place if rename fails */
+    }
   }
 }

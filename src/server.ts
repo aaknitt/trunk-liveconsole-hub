@@ -485,6 +485,7 @@ function recorderFromBody(body: Record<string, unknown>, hub: Hub, isNew: boolea
 
   return {
     id,
+    mode: "pull",
     url,
     ...(label ? { label } : {}),
     ...(token ? { token } : {}),
@@ -534,7 +535,16 @@ function serveStatic(res: ServerResponse, path: string): void {
     return;
   }
   const data = readFileSync(file);
-  res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" }).end(data);
+  const ext = extname(file);
+  // HTML/JS/CSS must not sit behind a long CDN/browser cache — Admin mode (pull/bridge)
+  // regressions look like "Bridge won't save" when an old admin.js is sticky.
+  const noStore = ext === ".html" || ext === ".js" || ext === ".css" || ext === ".map";
+  res.writeHead(200, {
+    "content-type": MIME[ext] ?? "application/octet-stream",
+    ...(noStore
+      ? { "cache-control": "no-store", "cdn-cache-control": "no-store" }
+      : { "cache-control": "public, max-age=86400" }),
+  }).end(data);
 }
 
 function attachClient(hub: Hub, store: HubStore, ws: WebSocket, req: IncomingMessage): void {

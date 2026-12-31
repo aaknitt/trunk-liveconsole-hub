@@ -4,6 +4,5 @@
     "port": 9090
   },
   "auth": "off",
-  "admins": [],
-  "recorders": []
+  "admins": []
 }

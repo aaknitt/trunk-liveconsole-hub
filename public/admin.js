@@ -8,6 +8,8 @@ const formTitle = document.getElementById("formTitle");
 const saveBtn = document.getElementById("saveBtn");
 const cancelBtn = document.getElementById("cancelBtn");
 const idField = document.getElementById("idField");
+const modeEl = document.getElementById("mode");
+const modeHint = document.getElementById("modeHint");
 const sharePanel = document.getElementById("sharePanel");
 const shareGrants = document.getElementById("shareGrants");
 const shareTitle = document.getElementById("shareTitle");
@@ -18,6 +20,14 @@ let me = { auth: "off", user: null };
 let users = [];
 let sharingFor = null;
 let draftGrants = [];
+let lastBridgeConfig = null;
+
+const MODE_HINTS = {
+  pull:
+    "The hub connects to Trunk Recorder Pro. TRP must be reachable from this server (public port, Tailscale, or tunnel). Use a View access token whenever it is exposed beyond your LAN.",
+  bridge:
+    "An agent on the TRP machine connects to this hub. No inbound ports on the TRP network. After save, click Download bridge.json on that instance (panel below the list).",
+};
 
 function showErr(msg) {
   errEl.hidden = !msg;
@@ -50,10 +60,10 @@ async function loadMe() {
   const lead = document.getElementById("lead");
   if (me.auth === "oidc") {
     lead.textContent = me.user?.hubAdmin
-      ? "You are a hub admin: add/edit recorder connections. Instance owners set sharing for their own recorders."
+      ? "You are a hub admin: add/edit Trunk Recorder Pro connections. Instance owners set sharing for their own instances."
       : me.user
-        ? "Signed in. You can edit sharing for recorders you own. Hub admins manage connections."
-        : "Sign in to administer recorders or change sharing. Anonymous listeners only see public grants.";
+        ? "Signed in. You can edit sharing for instances you own. Hub admins manage connections."
+        : "Sign in to administer instances or change sharing. Anonymous listeners only see public grants.";
   }
   if (me.auth === "oidc" && me.user) {
     try {
@@ -79,9 +89,22 @@ function canEditSharing(rec) {
   if (me.auth !== "oidc") return true;
   if (!me.user) return false;
   if (rec.ownerId === me.user.id) return true;
-  // Hub admin may claim an orphan (no owner yet) after enabling OIDC.
   return !!me.user.hubAdmin && !rec.ownerId;
 }
+
+function selectedMode() {
+  return modeEl.value === "bridge" ? "bridge" : "pull";
+}
+
+function syncModeFields() {
+  const bridge = selectedMode() === "bridge";
+  document.getElementById("pullFields").hidden = bridge;
+  document.getElementById("bridgeFields").hidden = !bridge;
+  document.getElementById("address").required = !bridge;
+  modeHint.textContent = MODE_HINTS[selectedMode()];
+}
+
+modeEl.addEventListener("change", syncModeFields);
 
 function render(recorders) {
   listEl.innerHTML = "";
@@ -92,7 +115,7 @@ function render(recorders) {
     const meta = document.createElement("div");
     meta.className = "meta";
     const mode = rec.mode === "bridge" ? "bridge" : "pull";
-    const where = mode === "bridge" ? "bridge (outbound agent)" : rec.url;
+    const where = mode === "bridge" ? "bridge agent → this hub" : rec.url;
     meta.innerHTML = `<strong>${escapeHtml(rec.label)}</strong><span>${escapeHtml(rec.id)} · ${escapeHtml(mode)} · ${escapeHtml(where)}</span>`;
     const pill = document.createElement("span");
     pill.className = `pill ${rec.connected ? "ok" : "bad"}`;
@@ -116,7 +139,7 @@ function render(recorders) {
         dl.className = "btn primary";
         dl.type = "button";
         dl.textContent = "Download bridge.json";
-        dl.onclick = () => downloadBridgeConfig(rec.id);
+        dl.onclick = () => downloadBridgeConfig(rec.id, rec.label);
         actions.append(dl);
       }
     }
@@ -165,7 +188,12 @@ function renderGrantEditor() {
     box.className = "callout";
     box.style.marginBottom = "10px";
     const audienceOpts = ["public", "logged_in", "users"]
-      .map((a) => `<option value="${a}"${g.audience === a ? " selected" : ""}>${a === "logged_in" ? "all logged-in" : a === "users" ? "certain users" : "public"}</option>`)
+      .map(
+        (a) =>
+          `<option value="${a}"${g.audience === a ? " selected" : ""}>${
+            a === "logged_in" ? "all logged-in" : a === "users" ? "certain users" : "public"
+          }</option>`,
+      )
       .join("");
     let usersHtml = "";
     if (g.audience === "users") {
@@ -185,7 +213,7 @@ function renderGrantEditor() {
       <label class="field">Audience
         <select data-field="audience" data-i="${i}">${audienceOpts}</select>
       </label>
-      <label class="field">Systems (comma-separated short names; blank = none unless talkgroups fill it — leave both blank for whole recorder)
+      <label class="field">Systems (comma-separated short names; leave systems + talkgroups blank for the whole instance)
         <input data-field="systems" data-i="${i}" value="${escapeHtml(g.systems)}" />
       </label>
       <label class="field">Talkgroups (system:number, comma-separated)
@@ -278,22 +306,6 @@ document.getElementById("saveGrantsBtn").onclick = async () => {
   }
 };
 
-function selectedMode() {
-  const el = form.querySelector('input[name="mode"]:checked');
-  return el && el.value === "bridge" ? "bridge" : "pull";
-}
-
-function syncModeFields() {
-  const bridge = selectedMode() === "bridge";
-  document.getElementById("pullFields").hidden = bridge;
-  document.getElementById("bridgeFields").hidden = !bridge;
-  document.getElementById("address").required = !bridge;
-}
-
-for (const el of form.querySelectorAll('input[name="mode"]')) {
-  el.addEventListener("change", syncModeFields);
-}
-
 function startEdit(rec) {
   editId.value = rec.id;
   formTitle.textContent = `Edit “${rec.label}”`;
@@ -302,38 +314,30 @@ function startEdit(rec) {
   idField.hidden = true;
   document.getElementById("label").value = rec.label;
   document.getElementById("id").value = rec.id;
-  const mode = rec.mode === "bridge" ? "bridge" : "pull";
-  for (const el of form.querySelectorAll('input[name="mode"]')) {
-    el.checked = el.value === mode;
-  }
+  modeEl.value = rec.mode === "bridge" ? "bridge" : "pull";
   syncModeFields();
   document.getElementById("address").value =
-    mode === "bridge" ? "" : rec.url.replace(/^ws/, "http").replace(/\/api\/ws$/, "");
+    modeEl.value === "bridge" ? "" : rec.url.replace(/^ws/, "http").replace(/\/api\/ws$/, "");
   document.getElementById("token").value = "";
   document.getElementById("rotateBridgeToken").checked = false;
-  hideBridgeConfig();
-  document.getElementById("tokenHint").textContent =
-    rec.hasToken
-      ? "A token is already saved. Leave blank to keep it, or paste a new trp_… secret to replace it."
-      : "Paste a View/listen token if the recorder requires sign-in. Leave blank if not.";
+  document.getElementById("tokenHint").textContent = rec.hasToken
+    ? "A token is already saved. Leave blank to keep it, or paste a new trp_… secret to replace it."
+    : "In TRP: Setup → Access → View user → New token. Recommended whenever TRP is reachable beyond your LAN.";
   showErr("");
 }
 
 function clearForm() {
   editId.value = "";
-  formTitle.textContent = "Add a recorder";
-  saveBtn.textContent = "Add recorder";
+  formTitle.textContent = "Add Trunk Recorder Pro";
+  saveBtn.textContent = "Add instance";
   cancelBtn.hidden = true;
   idField.hidden = false;
   form.reset();
-  document.querySelector('input[name="mode"][value="pull"]').checked = true;
+  modeEl.value = "pull";
   syncModeFields();
-  hideBridgeConfig();
   document.getElementById("tokenHint").textContent =
-    "Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.";
+    "In TRP: Setup → Access → turn Sign-in on → create a View user → New token. Paste the trp_… secret. Recommended whenever TRP is exposed beyond your LAN. When editing, leave blank to keep the existing token.";
 }
-
-let lastBridgeConfig = null;
 
 function hideBridgeConfig() {
   lastBridgeConfig = null;
@@ -341,11 +345,11 @@ function hideBridgeConfig() {
   document.getElementById("bridgeConfigOut").textContent = "";
 }
 
-function showBridgeConfig(config) {
+function showBridgeConfig(config, label) {
   lastBridgeConfig = config;
   const panel = document.getElementById("bridgeConfigPanel");
-  const out = document.getElementById("bridgeConfigOut");
-  out.textContent = JSON.stringify(config, null, 2);
+  document.getElementById("bridgeConfigName").textContent = label || config.recorderId || "instance";
+  document.getElementById("bridgeConfigOut").textContent = JSON.stringify(config, null, 2);
   panel.hidden = false;
   panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -355,11 +359,13 @@ function triggerJsonDownload(config, filename) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = filename || "bridge.json";
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   URL.revokeObjectURL(a.href);
 }
 
-async function downloadBridgeConfig(id) {
+async function downloadBridgeConfig(id, label) {
   showErr("");
   try {
     const r = await fetch(`/api/recorders/${encodeURIComponent(id)}/bridge-config`, {
@@ -367,9 +373,8 @@ async function downloadBridgeConfig(id) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
-    showBridgeConfig(data.bridge.config);
-    triggerJsonDownload(data.bridge.config, `bridge-${id}.json`);
-    showOk(`Downloaded bridge-${id}.json`);
+    showBridgeConfig(data.bridge.config, label || id);
+    showOk(`bridge.json ready — click Download in the blue panel (or Copy).`);
   } catch (err) {
     showErr(err.message || String(err));
   }
@@ -379,6 +384,7 @@ document.getElementById("bridgeDownloadBtn").onclick = () => {
   if (!lastBridgeConfig) return;
   const id = lastBridgeConfig.recorderId || "bridge";
   triggerJsonDownload(lastBridgeConfig, `bridge-${id}.json`);
+  showOk(`Downloaded bridge-${id}.json`);
 };
 
 document.getElementById("bridgeCopyBtn").onclick = async () => {
@@ -387,9 +393,11 @@ document.getElementById("bridgeCopyBtn").onclick = async () => {
     await navigator.clipboard.writeText(JSON.stringify(lastBridgeConfig, null, 2) + "\n");
     showOk("Copied bridge.json to clipboard.");
   } catch {
-    showErr("Could not copy — select the text below instead.");
+    showErr("Could not copy — select the text in the panel instead.");
   }
 };
+
+document.getElementById("bridgeHideBtn").onclick = () => hideBridgeConfig();
 
 cancelBtn.onclick = () => {
   clearForm();
@@ -401,10 +409,8 @@ form.onsubmit = async (e) => {
   showErr("");
   const editing = editId.value;
   const mode = selectedMode();
-  const body = {
-    label: document.getElementById("label").value.trim(),
-    mode,
-  };
+  const label = document.getElementById("label").value.trim();
+  const body = { label, mode };
   if (mode === "pull") {
     body.address = document.getElementById("address").value.trim();
     body.token = document.getElementById("token").value.trim();
@@ -426,34 +432,37 @@ form.onsubmit = async (e) => {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
+    await load();
     if (data.bridge?.config) {
-      showBridgeConfig(data.bridge.config);
-      triggerJsonDownload(data.bridge.config, `bridge-${data.bridge.config.recorderId || "bridge"}.json`);
+      showBridgeConfig(data.bridge.config, label);
       showOk(
         editing
-          ? "Saved — bridge.json downloaded (also shown below)."
-          : "Added — bridge.json downloaded. Put it on the TRP machine and start the bridge agent.",
+          ? "Saved as Bridge. Use Download bridge.json in the blue panel (or the button on the instance row)."
+          : "Added as Bridge. Use Download bridge.json in the blue panel — put that file on the TRP machine.",
       );
     } else {
       hideBridgeConfig();
       clearForm();
       showOk(editing ? "Saved." : "Added — watch for “connected” above.");
     }
-    await load();
   } catch (err) {
     showErr(err.message || String(err));
   }
 };
 
 async function remove(id) {
-  if (!confirm(`Remove recorder “${id}”? Listeners will lose its talkgroups.`)) return;
-  const r = await fetch(`/api/recorders/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" });
+  if (!confirm(`Remove Trunk Recorder Pro “${id}”? Listeners will lose its talkgroups.`)) return;
+  const r = await fetch(`/api/recorders/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
   const data = await r.json();
   if (!r.ok) {
     showErr(data.error || r.statusText);
     return;
   }
   showOk("Removed.");
+  hideBridgeConfig();
   if (sharingFor?.id === id) {
     sharePanel.hidden = true;
     sharingFor = null;

@@ -32,7 +32,7 @@ Repos live as git clones under `~/src/` (not zip copies). After you push to GitH
 ~/src/trunk-liveconsole-hub/deploy.sh
 ```
 
-That pulls both repos, installs, builds, and restarts the hub (systemd if passwordless sudo works, else nohup with `.env` loaded). Keep `config.json`, `data/`, and `.env` on the server only — they are gitignored.
+That pulls both repos, installs, builds, and restarts the hub (systemd if passwordless sudo works, else nohup with `.env` loaded). Keep `config.json`, `data/` (SQLite), and `.env` on the server only — they are gitignored. `npm install` needs a C toolchain for `better-sqlite3` (build-essential / Xcode CLT).
 
 Open:
 
@@ -132,15 +132,17 @@ Same ACL covers live audio, history, and replay. If allowed talkgroup A is patch
 becomes available** under that grant. Upstream TRP still uses one hub credential per recorder;
 end-user ACLs are enforced only on the hub (catalog + interest/listen).
 
-Durable state (users, ownership, grants, private presets) lives in `data/hub-store.json`
-(overridable with `HUB_STORE`).
+Durable state (recorders, users, ownership, grants, private presets, sessions) lives in
+`data/hub.sqlite` (overridable with `HUB_STORE`). On first start the hub migrates legacy
+`config.json` recorders and `data/hub-store.json` into SQLite automatically. OIDC client secrets
+stay in `.env` — not the database.
 
 ---
 
 ## Admin page
 
-**Admin** → add, edit, or remove recorders, and (as instance owner) edit sharing grants. Connection
-changes are written to `config.json`; the hub reconnects without a restart.
+**Admin** → add, edit, or remove Trunk Recorder Pro instances, and (as instance owner) edit sharing
+grants. Connection changes are written to SQLite; the hub reconnects without a restart.
 
 | Field | What to enter |
 |---|---|
@@ -153,26 +155,20 @@ changes are written to `config.json`; the hub reconnects without a restart.
 
 ---
 
-## Config file (optional)
+## Config file (server settings only)
 
-[`config.example.json`](config.example.json) shows the shape. Useful fields:
+[`config.example.json`](config.example.json) shows the shape. Recorders are **not** stored here
+anymore — use Admin (SQLite). Useful fields:
 
 | Field | Meaning |
 |---|---|
 | `listen.host` / `listen.port` | Where the hub’s web UI and WebSocket listen (default `0.0.0.0:9090`) |
 | `auth` | `"off"` (default) or `"oidc"` |
-| `oidc` | Required when `auth` is `"oidc"`: `issuer`, `clientId`, `clientSecret`, `redirectUri` |
-| `admins` | Emails that become hub admins on first login (OIDC) |
-| `sessionSecret` | Cookie signing secret (auto-created in store if omitted) |
-| `recorders[].id` | Stable id (unique on this hub) |
-| `recorders[].label` | Display name |
-| `recorders[].mode` | `"pull"` (default) or `"bridge"` |
-| `recorders[].url` | `ws://`/`wss://`…`/api/ws`, or `bridge://<id>` in bridge mode |
-| `recorders[].token` | Optional `trp_…` (pull) |
-| `recorders[].bridgeToken` | Join secret (bridge) |
-| `recorders[].ownerId` | Hub user id (set when an authenticated user adds the recorder) |
+| `oidc` | Non-secret OIDC settings (`issuer`, `redirectUri`). Prefer `GOOGLE_OIDC_*` / `OIDC_REDIRECT_URI` in `.env` for secrets |
+| `admins` | Emails that become hub admins on first login (or `HUB_ADMINS` in `.env`) |
 
-`HUB_CONFIG` can point at another path (default `config.json`). Prefer Admin for day-to-day changes.
+`HUB_CONFIG` can point at another config path (default `config.json`). `HUB_STORE` points at the
+SQLite file (default `data/hub.sqlite`). Prefer Admin for day-to-day TRP connections.
 
 ---
 

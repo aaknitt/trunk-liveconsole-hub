@@ -1,19 +1,38 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HubStore } from "./store.js";
 
 const dirs: string[] = [];
+const open: HubStore[] = [];
 
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const s of open.splice(0)) {
+    try {
+      s.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  for (const d of dirs.splice(0)) {
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch {
+      /* Windows may still hold WAL briefly */
+    }
+  }
 });
 
-function tempStore() {
+function tempStore(opts?: { seedJson?: object }) {
   const dir = mkdtempSync(join(tmpdir(), "hub-store-"));
   dirs.push(dir);
-  return new HubStore(join(dir, "hub-store.json"));
+  if (opts?.seedJson) {
+    writeFileSync(join(dir, "hub-store.json"), JSON.stringify(opts.seedJson), "utf8");
+  }
+  const s = new HubStore(join(dir, "hub.sqlite"));
+  open.push(s);
+  return s;
 }
 
 describe("HubStore", () => {
@@ -51,5 +70,70 @@ describe("HubStore", () => {
     s.savePreset(b.id, "Night", { version: 1, cards: [{ id: "1" }] });
     expect(s.listPresets(a.id)).toHaveLength(1);
     expect(s.listPresets(b.id)[0].layout).toEqual({ version: 1, cards: [{ id: "1" }] });
+  });
+
+  it("persists recorders in SQLite", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hub-store-"));
+    dirs.push(dir);
+    const path = join(dir, "hub.sqlite");
+    const s1 = new HubStore(path);
+    open.push(s1);
+    s1.upsertRecorder({ id: "home", url: "ws://127.0.0.1:8080/api/ws", label: "Home", token: "trp_x" });
+    s1.ensureDefaultGrant("home");
+    s1.close();
+    open.pop();
+    const s2 = new HubStore(path);
+    open.push(s2);
+    const list = s2.listRecorders();
+    expect(list).toHaveLength(1);
+    expect(list[0].id).toBe("home");
+    expect(list[0].token).toBe("trp_x");
+    expect(list[0].label).toBe("Home");
+  });
+
+  it("imports recorders once when the table is empty", () => {
+    const s = tempStore();
+    const n = s.importRecordersIfEmpty([
+      { id: "a", url: "ws://127.0.0.1:1/api/ws" },
+      { id: "b", url: "ws://127.0.0.1:2/api/ws", mode: "bridge", bridgeToken: "tok" },
+    ]);
+    expect(n).toBe(2);
+    expect(s.importRecordersIfEmpty([{ id: "c", url: "ws://127.0.0.1:3/api/ws" }])).toBe(0);
+    expect(s.listRecorders().map((r) => r.id).sort()).toEqual(["a", "b"]);
+    expect(s.grantsFor("a")).toHaveLength(1);
+  });
+
+  it("migrates legacy hub-store.json", () => {
+    const s = tempStore({
+      seedJson: {
+        version: 1,
+        sessionSecret: "legacy-secret",
+        users: [
+          {
+            id: "u1",
+            sub: "iss|1",
+            email: "a@x.com",
+            name: "A",
+            hubAdmin: true,
+            createdAt: 1,
+          },
+        ],
+        grants: [
+          {
+            id: "g1",
+            recorderId: "home",
+            audience: "public",
+            systems: [],
+            talkgroups: [],
+            userIds: [],
+          },
+        ],
+        presets: [],
+        sessions: [],
+      },
+    });
+    expect(s.sessionSecret).toBe("legacy-secret");
+    expect(s.userByEmail("a@x.com")?.hubAdmin).toBe(true);
+    expect(s.grantsFor("home")).toHaveLength(1);
   });
 });

@@ -115,21 +115,16 @@ export function applyEnvOverrides(config: HubConfig): HubConfig {
   };
 }
 
+/**
+ * Writes server settings only. Recorders / users / grants / sessions live in SQLite
+ * (`data/hub.sqlite`); do not put them back into config.json.
+ */
 export function saveConfig(config: HubConfig, path = process.env.HUB_CONFIG ?? "config.json"): void {
   const file = configPath(path);
   const body: Record<string, unknown> = {
     listen: config.listen,
     auth: config.auth,
     admins: config.admins,
-    recorders: config.recorders.map((r) => ({
-      id: r.id,
-      ...(r.label ? { label: r.label } : {}),
-      ...(r.mode && r.mode !== "pull" ? { mode: r.mode } : {}),
-      url: r.url,
-      ...(r.token ? { token: r.token } : {}),
-      ...(r.bridgeToken ? { bridgeToken: r.bridgeToken } : {}),
-      ...(r.ownerId ? { ownerId: r.ownerId } : {}),
-    })),
   };
   if (config.oidc) {
     // Prefer keeping client secrets in .env — don't rewrite them into config.json.

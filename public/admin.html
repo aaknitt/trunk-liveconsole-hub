@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hub admin — recorders</title>
+  <title>Hub admin — Trunk Recorder Pro</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -20,88 +20,115 @@
     </header>
 
     <p class="lead" id="lead">
-      Add each Trunk Recorder Pro you want this hub to pull from. With auth off, anyone who can
+      Add each Trunk Recorder Pro instance this hub should use. With auth off, anyone who can
       open this page can change the list (run the hub only on a trusted network or Tailnet).
     </p>
 
     <div class="callout">
-      <strong>Two ways to attach a recorder:</strong>
+      <strong>Connection modes</strong>
       <ol>
-        <li><strong>Pull</strong> — hub dials the recorder (LAN, Tailscale, or Cloudflare Tunnel). Paste the dashboard URL; optional View token.</li>
-        <li><strong>Bridge</strong> — recorder runs the outbound <code>bridge/</code> agent (no inbound ports). Admin gives you a JSON config; leave TRP on localhost.</li>
+        <li>
+          <strong>Pull</strong> — the hub connects out to Trunk Recorder Pro.
+          TRP must be reachable from this hub (public IP/port, Tailscale, or a tunnel such as Cloudflare).
+          Prefer turning <em>Sign-in</em> on in TRP and pasting a <strong>View</strong> access token here.
+        </li>
+        <li>
+          <strong>Bridge</strong> — Trunk Recorder Pro stays on localhost; a small agent on that machine
+          connects out to this hub (no inbound ports on the TRP network).
+          After you save, use <strong>Download bridge.json</strong> on that instance in the list below.
+        </li>
       </ol>
     </div>
 
     <div class="panel">
-      <h3>Your recorders</h3>
+      <h3>Your Trunk Recorder Pro instances</h3>
       <ul class="list" id="list"></ul>
-      <p class="empty" id="empty" hidden>No recorders yet — add one below.</p>
+      <p class="empty" id="empty" hidden>None yet — add one below.</p>
+    </div>
+
+    <div id="bridgeConfigPanel" class="callout" hidden style="border:2px solid #3b82f6;margin-bottom:16px">
+      <h3 style="margin-top:0">bridge.json for <span id="bridgeConfigName">…</span></h3>
+      <p class="hint">
+        This file belongs on the Trunk Recorder Pro machine next to the bridge agent.
+        Click <strong>Download</strong> (browsers often block automatic downloads).
+        Set <code>trpToken</code> in the file if TRP signing-in is on.
+      </p>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn primary" type="button" id="bridgeDownloadBtn">Download bridge.json</button>
+        <button class="btn" type="button" id="bridgeCopyBtn">Copy JSON</button>
+        <button class="btn" type="button" id="bridgeHideBtn">Hide</button>
+      </div>
+      <pre id="bridgeConfigOut" style="white-space:pre-wrap;background:#111;color:#ddd;padding:12px;border-radius:8px;margin:0;overflow:auto;max-height:280px"></pre>
     </div>
 
     <div class="panel" id="formPanel">
-      <h3 id="formTitle">Add a recorder</h3>
+      <h3 id="formTitle">Add Trunk Recorder Pro</h3>
       <form id="form" class="grid">
         <input type="hidden" id="editId" value="" />
         <label class="field">
           Name
           <input id="label" required maxlength="80" placeholder="Home" autocomplete="off" />
         </label>
-        <p class="hint">Shown in the listen UI. An id is made from this name (you can change the id only when adding).</p>
+        <p class="hint">Shown in the listen UI.</p>
         <label class="field" id="idField">
           Id (optional)
-          <input id="id" maxlength="40" placeholder="home" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" />
+          <input id="id" maxlength="40" placeholder="home" pattern="[a-z0-9][a-z0-9\-]*" title="Lowercase letters, digits, and hyphens only. Must start with a letter or digit. Example: home-radio" autocomplete="off" />
         </label>
-        <p class="hint">Stable key for this hub. Leave blank to generate from the name. Must be unique here.</p>
-        <fieldset class="field">
-          <legend>Connection</legend>
-          <label><input type="radio" name="mode" value="pull" checked /> Pull (hub dials TRP)</label>
-          <label><input type="radio" name="mode" value="bridge" /> Bridge (TRP dials hub)</label>
-        </fieldset>
+        <p class="hint">
+          Stable key on this hub (used in configs and URLs). Leave blank to generate from the name.
+          If you set one: <strong>lowercase letters, digits, and hyphens only</strong>, starting with a letter or digit
+          (e.g. <code>home</code>, <code>cabin-1</code>). No spaces or capitals. Must be unique here. You can’t change it later.
+        </p>
+        <label class="field">
+          Connection mode
+          <select id="mode" required>
+            <option value="pull">Pull — hub connects to Trunk Recorder Pro</option>
+            <option value="bridge">Bridge — TRP agent connects to this hub</option>
+          </select>
+        </label>
+        <p class="hint" id="modeHint"></p>
         <div id="pullFields">
           <label class="field">
-            Recorder address
+            Trunk Recorder Pro address
             <input id="address" placeholder="http://192.168.1.10:8080" autocomplete="off" />
           </label>
-          <p class="hint">Same URL you use for the Trunk Recorder Pro dashboard. <code>https://</code> becomes a secure WebSocket.</p>
+          <p class="hint">
+            Dashboard URL as you’d open it in a browser. The hub must be able to reach this address
+            (publicly reachable host/port, Tailscale, or tunnel). <code>https://</code> uses a secure WebSocket.
+          </p>
           <label class="field">
-            Access token (if signing in is on)
+            Access token (recommended)
             <input id="token" type="password" placeholder="trp_…" autocomplete="off" />
           </label>
-          <p class="hint" id="tokenHint">Paste a View/listen token. Leave blank if the recorder does not require sign-in. When editing, leave blank to keep the existing token.</p>
+          <p class="hint" id="tokenHint">
+            In TRP: Setup → Access → turn Sign-in on → create a <strong>View</strong> user → New token.
+            Paste the <code>trp_…</code> secret. Strongly recommended whenever TRP is reachable beyond your LAN.
+            Leave blank only if sign-in is off. When editing, leave blank to keep the existing token.
+          </p>
         </div>
         <div id="bridgeFields" hidden>
           <p class="hint">
-            Save to create the join token, then use <strong>Download bridge.json</strong> (also on each bridge
-            recorder in the list). Put that file on the TRP machine and run the bridge agent.
-            Check “Rotate” when editing only if you need a new token (invalidates the old one).
+            Saving creates a join token. Then use <strong>Download bridge.json</strong> on that instance in the list
+            (a panel also opens here after save). Put the file on the TRP PC and run the bridge agent with TRP on localhost.
           </p>
           <label class="field">
-            <input type="checkbox" id="rotateBridgeToken" /> Rotate bridge join token
+            <input type="checkbox" id="rotateBridgeToken" /> Rotate bridge join token (invalidates the old file)
           </label>
         </div>
         <div class="row">
-          <button class="btn primary" type="submit" id="saveBtn">Add recorder</button>
+          <button class="btn primary" type="submit" id="saveBtn">Add instance</button>
           <button class="btn" type="button" id="cancelBtn" hidden>Cancel</button>
         </div>
         <p class="err" id="err" hidden></p>
         <p class="ok-msg" id="ok" hidden></p>
       </form>
-      <div id="bridgeConfigPanel" class="panel" hidden style="margin-top:12px">
-        <h3>bridge.json</h3>
-        <p class="hint">Save this on the recorder PC next to the bridge agent. Fill in <code>trpToken</code> if TRP signing-in is on.</p>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn primary" type="button" id="bridgeDownloadBtn">Download bridge.json</button>
-          <button class="btn" type="button" id="bridgeCopyBtn">Copy</button>
-        </div>
-        <pre id="bridgeConfigOut" style="white-space:pre-wrap;background:#111;color:#ddd;padding:12px;border-radius:8px;margin:0;overflow:auto;max-height:280px"></pre>
-      </div>
     </div>
 
     <div class="panel" id="sharePanel" hidden>
       <h3 id="shareTitle">Sharing</h3>
       <p class="hint">
         Only the instance owner can change these rules. Grants stack: public, all logged-in users,
-        and certain users. Empty systems and talkgroups means the whole recorder.
+        and certain users. Empty systems and talkgroups means the whole Trunk Recorder Pro instance.
       </p>
       <div id="shareGrants"></div>
       <div class="row" style="margin-top:12px">
@@ -112,6 +139,6 @@
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js" type="module"></script>
+  <script src="/admin.js?v=4" type="module"></script>
 </body>
 </html>
