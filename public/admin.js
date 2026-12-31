@@ -960,9 +960,8 @@ async function downloadBridgeConfig(id, label) {
 
 document.getElementById("bridgeDownloadBtn").onclick = () => {
   if (!lastBridgeConfig) return;
-  const id = lastBridgeConfig.recorderId || "bridge";
-  triggerJsonDownload(lastBridgeConfig, `bridge-${id}.json`);
-  showOk(`Downloaded bridge-${id}.json`);
+  triggerJsonDownload(lastBridgeConfig, "bridge.json");
+  showOk("Downloaded bridge.json");
 };
 
 document.getElementById("bridgeCopyBtn").onclick = async () => {

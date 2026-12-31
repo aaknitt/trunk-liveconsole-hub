@@ -108,17 +108,19 @@ from CI). It keeps a WebSocket to the hub and relays TRP on your behalf.
 
 #### Option 1 — prebuilt binary (no Node)
 
-GitHub Actions builds OS/arch binaries (workflow **Bridge binaries**, or a `bridge-v*` tag
-release):
+Download the matching asset from the latest **[bridge release](https://github.com/aaknitt/trunk-liveconsole-hub/releases?q=bridge-v&expanded=true)**
+(tags `bridge-v*`). Direct links for the current release line:
 
-| Asset | Typical machine |
+| Platform | Download |
 |---|---|
-| `liveconsole-bridge-linux-amd64` | Linux x86_64 |
-| `liveconsole-bridge-linux-arm64` | Raspberry Pi 64-bit, ARM servers |
-| `liveconsole-bridge-windows-amd64.exe` | Windows |
-| `liveconsole-bridge-darwin-amd64` / `…-arm64` | Intel / Apple Silicon Mac |
+| Linux x86_64 | [liveconsole-bridge-linux-amd64](https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/liveconsole-bridge-linux-amd64) |
+| Linux ARM64 (Pi, etc.) | [liveconsole-bridge-linux-arm64](https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/liveconsole-bridge-linux-arm64) |
+| Windows x86_64 | [liveconsole-bridge-windows-amd64.exe](https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/liveconsole-bridge-windows-amd64.exe) |
+| macOS Intel | [liveconsole-bridge-darwin-amd64](https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/liveconsole-bridge-darwin-amd64) |
+| macOS Apple Silicon | [liveconsole-bridge-darwin-arm64](https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/liveconsole-bridge-darwin-arm64) |
 
-Put the binary next to `bridge.json` and run it (Linux/macOS: `chmod +x` first):
+Put the binary next to `bridge.json` (Admin downloads that exact filename) and run it
+(Linux/macOS: `chmod +x` first):
 
 ```bash
 ./liveconsole-bridge-linux-amd64 bridge.json
@@ -127,6 +129,9 @@ Put the binary next to `bridge.json` and run it (Linux/macOS: `chmod +x` first):
 ```powershell
 .\liveconsole-bridge-windows-amd64.exe bridge.json
 ```
+
+GitHub Actions also uploads per-OS **artifacts** on manual workflow runs; those expire after a
+few months — prefer the **Release** downloads above for anything you bookmark or script.
 
 #### Option 2 — Node from source
 

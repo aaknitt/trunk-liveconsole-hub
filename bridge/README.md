@@ -38,10 +38,16 @@ Or use a CI binary next to `bridge.json` (see connecting guide).
 
 See `config.example.json`.
 
-## Single-file binaries (CI)
+## Single-file binaries
 
-`.github/workflows/bridge-binaries.yml` — tag `bridge-v*` or workflow_dispatch:
+Published on GitHub **Releases** when you push a `bridge-v*` tag (see
+[releases](https://github.com/aaknitt/trunk-liveconsole-hub/releases?q=bridge-v)):
 
 - `liveconsole-bridge-linux-amd64` / `…-linux-arm64`
 - `liveconsole-bridge-windows-amd64.exe`
 - `liveconsole-bridge-darwin-amd64` / `…-darwin-arm64`
+
+Latest assets: `https://github.com/aaknitt/trunk-liveconsole-hub/releases/latest/download/<name>`
+
+Workflow: `.github/workflows/bridge-binaries.yml` (`workflow_dispatch` also uploads temporary
+Actions artifacts — prefer Releases for operators).
