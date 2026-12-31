@@ -1018,6 +1018,8 @@ function recorderCreatedPayload(hub: Hub, req: IncomingMessage, id: string) {
 
 function serveStatic(res: ServerResponse, path: string): void {
   let rel = path === "/" ? "/index.html" : path === "/admin" ? "/admin.html" : path;
+  // Browsers still probe /favicon.ico by default.
+  if (rel === "/favicon.ico") rel = "/favicon.png";
   rel = normalize(rel).replace(/^(\.\.(\/|\\|$))+/, "");
   const file = join(PUBLIC, rel);
   if (!file.startsWith(PUBLIC) || !existsSync(file)) {
