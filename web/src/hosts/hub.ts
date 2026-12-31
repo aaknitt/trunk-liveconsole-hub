@@ -27,6 +27,7 @@ const FEATURES: HostFeatures = {
   autoAllowAudio: false,
   connectedLabel: "Hub connected",
   adminHref: "/admin",
+  docsHref: "/docs",
 };
 
 interface Client {

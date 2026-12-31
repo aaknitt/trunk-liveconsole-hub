@@ -1,39 +1,31 @@
 # Live Console Hub — outbound bridge
 
-Small agent that runs **next to Trunk Recorder Pro**. It dials the hub
+Small companion that runs **next to Trunk Recorder Pro**. It dials the hub
 (`wss://…/bridge`) so the recorder never needs an inbound port, Tailscale, or a
 public hostname.
 
-Config is a JSON file (no GUI). Hub Admin → add recorder → **Bridge** → copy the
-generated `bridge.json`.
+**Operator guide** (Pull vs Bridge, pros/cons, full setup, binaries, troubleshooting):
 
-## Requirements
+→ **[docs/connecting.md](../docs/connecting.md)** (also on a running hub at `/docs`)
 
-- Node.js 18+ on the TRP machine (Windows, Linux, or macOS)
-- TRP reachable at `http://127.0.0.1:8080` (or whatever you set in config)
-- Hub recorder entry in **bridge** mode with a matching `recorderId` + `token`
+This file is the short developer / packager reference.
 
-## Setup
+## Quick run
+
+1. Hub Admin → Add instance → **Bridge** → save → download `bridge.json`
+2. On the TRP machine:
 
 ```bash
 cd bridge
-npm ci
-npm run build
+npm ci && npm run build
+node dist/index.js /path/to/bridge.json
 ```
 
-Copy Admin’s JSON to `bridge.json` (or pass a path):
+Dev without building: `npx tsx src/index.ts bridge.json`
 
-```bash
-node dist/index.js bridge.json
-```
+Or use a CI binary next to `bridge.json` (see connecting guide).
 
-Dev without building:
-
-```bash
-npx tsx src/index.ts bridge.json
-```
-
-### `bridge.json`
+## `bridge.json`
 
 | Field | Meaning |
 |---|---|
@@ -46,21 +38,10 @@ npx tsx src/index.ts bridge.json
 
 See `config.example.json`.
 
-## Run as a service
-
-Use systemd / Windows Service / launchd the same way you’d run any Node process.
-Point `WorkingDirectory` at this folder and start `node dist/index.js /path/to/bridge.json`.
-
 ## Single-file binaries (CI)
 
-GitHub Actions (`.github/workflows/bridge-binaries.yml`) cross-compiles with
-`bun build --compile` for Linux/Windows/macOS (amd64 + arm64 where applicable).
+`.github/workflows/bridge-binaries.yml` — tag `bridge-v*` or workflow_dispatch:
 
-- Push a tag `bridge-v0.1.0` → builds + GitHub Release (one asset per OS/arch)
-- Or run **Bridge binaries** manually → download the artifact for your platform only:
-  - `liveconsole-bridge-linux-amd64`
-  - `liveconsole-bridge-linux-arm64` (Raspberry Pi 64-bit, etc.)
-  - `liveconsole-bridge-windows-amd64`
-  - `liveconsole-bridge-darwin-amd64` / `liveconsole-bridge-darwin-arm64`
-
-Operators can skip Node and run the matching binary next to `bridge.json`.
+- `liveconsole-bridge-linux-amd64` / `…-linux-arm64`
+- `liveconsole-bridge-windows-amd64.exe`
+- `liveconsole-bridge-darwin-amd64` / `…-darwin-arm64`

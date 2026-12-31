@@ -40,6 +40,7 @@ Open:
 |---|---|
 | **Listen** (pick talkgroups, play audio) | http://127.0.0.1:9090/ |
 | **Admin** (add / edit recorders) | http://127.0.0.1:9090/admin |
+| **Setup** (Pull vs Bridge guide) | http://127.0.0.1:9090/docs |
 
 On first run the hub creates `config.json` if it’s missing. Prefer the Admin page over editing
 JSON by hand.
@@ -52,40 +53,22 @@ and per-instance sharing (see [Sharing model](#sharing-model)).
 
 ## If you run a Trunk Recorder Pro (feed the hub)
 
-Two connection modes (Admin → Add recorder):
+Two connection modes (Admin → Add instance). **No TRP plugin** for either.
 
 | Mode | When to use | Who dials |
 |---|---|---|
-| **Pull** (default) | Same LAN, Tailscale, or a public/tunnel URL | Hub → TRP |
-| **Bridge** | TRP behind NAT; no inbound ports | Agent on TRP → hub `/bridge` |
+| **Pull** | Hub can reach TRP (LAN, Tailscale, public URL, tunnel) | Hub → TRP |
+| **Bridge** | TRP behind NAT; no inbound ports on the radio network | Companion on TRP PC → hub `/bridge` |
 
-You do **not** install a TRP plugin for either mode.
+**Full guide** (pros/cons, requirements, step-by-step including companion binaries and
+troubleshooting): **[docs/connecting.md](docs/connecting.md)** — same document is served on a
+running hub at **`/docs`** so you only maintain one file.
 
-### Pull mode
+Quick orientation:
 
-1. Hub must reach the recorder’s HTTP/WebSocket port.
-2. TRP **Setup → Access**: bind for other devices if needed; optional **View** token (`trp_…`).
-3. Paste the dashboard URL (`http://192.168.1.50:8080`, Tailscale IP, etc.) into Admin.
-
-### Bridge mode (outbound agent)
-
-1. Admin → **Bridge** → save → copy the generated `bridge.json`.
-2. On the TRP machine: leave TRP on `127.0.0.1`, put a View token in `bridge.json` if signing-in is on.
-3. Run the agent from [`bridge/`](bridge/README.md) (`npm ci && npm run build && node dist/index.js bridge.json`).
-4. Admin shows **connected** when the agent is up. No Cloudflare Tunnel or Tailscale required for that feed.
-
-### What does *not* matter for the hub
-
-- Installing Live Console as a TRP interface (optional; separate from the hub).
-- Browser “allowed origins” for the hub’s own connection (the hub is not a browser tab).
-- Sharing to the public Trunk Recorder directory (unrelated).
-
-### Checklist
-
-- [ ] Pull: hub can open the recorder’s port · Bridge: agent running with matching token  
-- [ ] Token / `trpToken` set if TRP signing-in is on  
-- [ ] Admin shows **connected** and a TRP version  
-- [ ] Listen page lists that recorder’s systems and talkgroups  
+- **Pull** — paste TRP’s dashboard URL (+ View token if Sign-in is on). Hub must reach that port.
+- **Bridge** — Admin → Bridge → save → download `bridge.json` → run the companion next to TRP
+  (Node from [`bridge/`](bridge/README.md), or a CI single-file binary). TRP can stay on localhost.
 
 ---
 
@@ -157,7 +140,7 @@ written to SQLite; the hub reconnects without a restart.
 | Connection | **Pull** or **Bridge** |
 | Recorder address | Pull only: dashboard URL (`http://host:8080`) |
 | Access token | Pull only: `trp_…` if TRP signing-in is on |
-| Bridge JSON | Bridge only: shown after save — run with [`bridge/`](bridge/README.md) |
+| Bridge JSON | Bridge only: shown after save — see [Connecting](docs/connecting.md) / `/docs` |
 
 ---
 

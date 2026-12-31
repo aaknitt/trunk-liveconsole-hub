@@ -1,0 +1,31 @@
+.doc { max-width: 46rem; }
+.doc h1 { font-size: 1.55rem; margin: 0 0 0.75rem; letter-spacing: -0.02em; }
+.doc h2 { font-size: 1.15rem; margin: 1.75rem 0 0.65rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.doc h3 { font-size: 1rem; margin: 1.25rem 0 0.45rem; }
+.doc h4 { font-size: 0.95rem; margin: 1rem 0 0.35rem; color: var(--muted); }
+.doc p { margin: 0.55rem 0; }
+.doc ul, .doc ol { margin: 0.4rem 0 0.7rem; padding-left: 1.35rem; }
+.doc li { margin: 0.25rem 0; }
+.doc strong { font-weight: 650; }
+.doc code {
+  font-family: var(--mono); font-size: 0.88em;
+  background: color-mix(in srgb, var(--panel) 80%, #000);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0.05rem 0.35rem;
+}
+.doc pre {
+  margin: 0.75rem 0; padding: 0.85rem 1rem; overflow: auto;
+  background: #111; border: 1px solid var(--line); border-radius: 8px;
+  font-family: var(--mono); font-size: 0.84rem; line-height: 1.4;
+}
+.doc pre code { background: none; border: none; padding: 0; font-size: inherit; }
+.doc table {
+  width: 100%; border-collapse: collapse; margin: 0.75rem 0 1rem;
+  font-size: 0.9rem;
+}
+.doc th, .doc td {
+  text-align: left; vertical-align: top;
+  border: 1px solid var(--line); padding: 0.45rem 0.6rem;
+}
+.doc th { background: var(--panel); color: var(--muted); font-weight: 600; }
+.doc hr { border: none; border-top: 1px solid var(--line); margin: 1.5rem 0; }
+.doc a { word-break: break-word; }

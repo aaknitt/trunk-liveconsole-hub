@@ -1,6 +1,8 @@
 node_modules/
 dist/
 public/assets/
+# Generated from docs/*.md by npm run copy-docs
+public/docs/
 config.json
 bridge/bridge.json
 data/

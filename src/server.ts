@@ -36,6 +36,7 @@ const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
@@ -67,6 +68,7 @@ export function startServer(hub: Hub, host: string, port: number) {
     console.log(`liveconsole-hub  http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}/`);
     console.log(`  listen:  /`);
     console.log(`  admin:   /admin`);
+    console.log(`  setup:   /docs`);
     console.log(`  bridge:  /bridge`);
     console.log(`  invite:  /invite/:token`);
     console.log(`  health:  /health`);
@@ -1017,7 +1019,14 @@ function recorderCreatedPayload(hub: Hub, req: IncomingMessage, id: string) {
 }
 
 function serveStatic(res: ServerResponse, path: string): void {
-  let rel = path === "/" ? "/index.html" : path === "/admin" ? "/admin.html" : path;
+  let rel =
+    path === "/"
+      ? "/index.html"
+      : path === "/admin"
+        ? "/admin.html"
+        : path === "/docs" || path === "/docs/"
+          ? "/docs.html"
+          : path;
   // Browsers still probe /favicon.ico by default.
   if (rel === "/favicon.ico") rel = "/favicon.png";
   rel = normalize(rel).replace(/^(\.\.(\/|\\|$))+/, "");
@@ -1030,7 +1039,7 @@ function serveStatic(res: ServerResponse, path: string): void {
   const ext = extname(file);
   // HTML/JS/CSS must not sit behind a long CDN/browser cache — Admin mode (pull/bridge)
   // regressions look like "Bridge won't save" when an old admin.js is sticky.
-  const noStore = ext === ".html" || ext === ".js" || ext === ".css" || ext === ".map";
+  const noStore = ext === ".html" || ext === ".js" || ext === ".css" || ext === ".map" || ext === ".md";
   res.writeHead(200, {
     "content-type": MIME[ext] ?? "application/octet-stream",
     ...(noStore

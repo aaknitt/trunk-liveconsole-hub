@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "dev:web": "vite --config web/vite.config.ts",
-    "build:web": "vite build --config web/vite.config.ts",
+    "copy-docs": "node scripts/copy-docs.mjs",
+    "build:web": "npm run copy-docs && vite build --config web/vite.config.ts",
     "build": "npm run build:web && tsc -p tsconfig.json",
     "build:bridge": "npm run build --prefix bridge",
     "start": "node dist/index.js",
