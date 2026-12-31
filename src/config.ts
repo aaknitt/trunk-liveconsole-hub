@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolveHubConfigPath } from "./paths.js";
 import { recorderWsUrl } from "./urls.js";
 
 export type RecorderMode = "pull" | "bridge";
@@ -47,7 +47,7 @@ export interface HubConfig {
 }
 
 export function configPath(path = process.env.HUB_CONFIG ?? "config.json"): string {
-  return resolve(path);
+  return resolveHubConfigPath(path);
 }
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "config.json"): HubConfig {

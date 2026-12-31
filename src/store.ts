@@ -4,11 +4,12 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { defaultPublicGrant, type ShareGrant } from "./acl.js";
 import { parseRecorder, type RecorderConfig } from "./config.js";
+import { resolveHubStorePath } from "./paths.js";
 
 export interface HubUser {
   id: string;
@@ -42,7 +43,8 @@ export class HubStore {
   private legacyJsonPath: string;
 
   constructor(path = process.env.HUB_STORE ?? "data/hub.sqlite") {
-    this.path = resolve(path);
+    // Absolute under hub root unless HUB_STORE is already absolute.
+    this.path = resolveHubStorePath(path);
     const dir = dirname(this.path);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
