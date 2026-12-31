@@ -20,9 +20,16 @@ echo "==> npm install + build (hub)"
 
 restart_nohup() {
   echo "==> restarting via nohup"
-  pkill -f 'node dist/index.js' 2>/dev/null || true
-  sleep 1
   cd "$ROOT"
+  # Kill every hub node; wait until :9090 is free so we don't EADDRINUSE against a zombie.
+  pkill -f 'node dist/index.js' 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if ! ss -ltn 2>/dev/null | grep -q ':9090 '; then
+      break
+    fi
+    pkill -9 -f 'node dist/index.js' 2>/dev/null || true
+    sleep 0.5
+  done
   if [[ -f .env ]]; then
     set -a
     # shellcheck disable=SC1091
