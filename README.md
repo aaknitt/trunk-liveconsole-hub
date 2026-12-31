@@ -96,18 +96,16 @@ Closing the tab stops your listen; other listeners are unaffected. The hub still
 upstream listen per recorder for everyone.
 
 With `auth: "off"`, if you can open the page you can listen (and if you can open Admin, you can
-change recorders). With OIDC on, Admin lists **nothing** until you sign in, then only **your**
-instances (hub admins see all). Anonymous listeners only see **public** grants; signed-in users
-get public + all-logged-in + any named grants for them. Cards and saved layouts stay **private
-per user**.
+change recorders). With OIDC on, Admin lists **nothing** until you sign in, then the instances
+you added. Anonymous listeners only see **public** grants; signed-in users get public +
+all-logged-in + any grants for their email. Cards and saved layouts stay **private per user**.
 
 ---
 
 ## Sharing model
 
-Each TRP instance has an **owner** (the user who added it when auth is on). Only that owner can
-change sharing for that instance (hub admins manage connections; they don’t edit someone else’s
-share rules).
+When auth is on, whoever **added** an instance in Admin is who can edit its sharing. There is no
+UI yet to hand that off to someone else.
 
 **Audience tiers** (grants **stack as a union**). Admin **Sharing** is one page with three
 sections; each section edits a cascade tree of **instance → system → talkgroup** checkboxes:
@@ -135,9 +133,8 @@ stay in `.env` — not the database.
 
 ## Admin page
 
-**Admin** → add, edit, or remove Trunk Recorder Pro instances. The **Sharing** section (nav link)
-edits Public / Logged-in / Individuals cascade trees for instances you own. Connection changes are
-written to SQLite; the hub reconnects without a restart.
+**Admin** → add, edit, or remove Trunk Recorder Pro instances, and edit **Sharing** for instances
+you added. Connection changes are written to SQLite; the hub reconnects without a restart.
 
 | Field | What to enter |
 |---|---|
@@ -159,7 +156,7 @@ Admin, not in this file. Useful fields:
 | `listen.host` / `listen.port` | Where the hub’s web UI and WebSocket listen (default `0.0.0.0:9090`) |
 | `auth` | `"off"` (default) or `"oidc"` |
 | `oidc` | Non-secret OIDC settings (`issuer`, `redirectUri`). Prefer `GOOGLE_OIDC_*` / `OIDC_REDIRECT_URI` in `.env` for secrets |
-| `admins` | Emails that become hub admins on first login (or `HUB_ADMINS` in `.env`) |
+| `admins` | Emails allowed to add/edit TRP instances when auth is on (or `HUB_ADMINS` in `.env`) |
 
 `HUB_CONFIG` can point at another config path (default `config.json`). `HUB_STORE` points at the
 SQLite file (default `data/hub.sqlite`). Prefer Admin for day-to-day TRP connections.
@@ -188,7 +185,8 @@ API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,
 ## Potential Roadmap (TBD)
 
 - Named groups (share the same scope to many people at once)  
-- Easier layout sharing (JSON export/import already works; e.g. shareable links)
+- Easier layout sharing (JSON export/import already works; e.g. shareable links)  
+- Per-instance co-admin (let someone else manage sharing for a recorder you added)  
 - Map / distance-ordered talkgroup pickers  
 - Reverse-proxy auth as an alternative to OIDC  
 - Optional Cloudflare Tunnel provisioning from Admin  
