@@ -69,15 +69,9 @@
           Name
           <input id="label" required maxlength="80" placeholder="Home" autocomplete="off" />
         </label>
-        <p class="hint">Shown in the listen UI.</p>
-        <label class="field" id="idField">
-          Id (optional)
-          <input id="id" maxlength="40" placeholder="home" pattern="[a-z0-9][a-z0-9\-]*" title="Lowercase letters, digits, and hyphens only. Must start with a letter or digit. Example: home-radio" autocomplete="off" />
-        </label>
         <p class="hint">
-          Stable key on this hub (used in configs and URLs). Leave blank to generate from the name.
-          If you set one: <strong>lowercase letters, digits, and hyphens only</strong>, starting with a letter or digit
-          (e.g. <code>home</code>, <code>cabin-1</code>). No spaces or capitals. Must be unique here. You can’t change it later.
+          Shown in the listen UI. The hub assigns a unique id from this name (you never pick the id —
+          that avoids collisions when more than one person adds an instance).
         </p>
         <label class="field">
           Connection mode
@@ -139,6 +133,6 @@
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js?v=4" type="module"></script>
+  <script src="/admin.js?v=5" type="module"></script>
 </body>
 </html>

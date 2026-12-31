@@ -7,7 +7,6 @@ const editId = document.getElementById("editId");
 const formTitle = document.getElementById("formTitle");
 const saveBtn = document.getElementById("saveBtn");
 const cancelBtn = document.getElementById("cancelBtn");
-const idField = document.getElementById("idField");
 const modeEl = document.getElementById("mode");
 const modeHint = document.getElementById("modeHint");
 const sharePanel = document.getElementById("sharePanel");
@@ -311,9 +310,7 @@ function startEdit(rec) {
   formTitle.textContent = `Edit “${rec.label}”`;
   saveBtn.textContent = "Save changes";
   cancelBtn.hidden = false;
-  idField.hidden = true;
   document.getElementById("label").value = rec.label;
-  document.getElementById("id").value = rec.id;
   modeEl.value = rec.mode === "bridge" ? "bridge" : "pull";
   syncModeFields();
   document.getElementById("address").value =
@@ -331,7 +328,6 @@ function clearForm() {
   formTitle.textContent = "Add Trunk Recorder Pro";
   saveBtn.textContent = "Add instance";
   cancelBtn.hidden = true;
-  idField.hidden = false;
   form.reset();
   modeEl.value = "pull";
   syncModeFields();
@@ -417,10 +413,7 @@ form.onsubmit = async (e) => {
   } else if (editing && document.getElementById("rotateBridgeToken").checked) {
     body.rotateBridgeToken = true;
   }
-  if (!editing) {
-    const id = document.getElementById("id").value.trim();
-    if (id) body.id = id;
-  } else if (mode === "pull") {
+  if (editing && mode === "pull") {
     body.keepToken = !body.token;
   }
   try {

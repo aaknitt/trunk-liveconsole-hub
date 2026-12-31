@@ -422,11 +422,8 @@ async function handleRecordersApi(
   if (req.method === "PUT") {
     requireHubAdmin(hub, store, req);
     const body = await readJson(req);
-    const rec = recorderFromBody({ ...body, id }, hub, false);
-    if (!hub.config.recorders.some((r) => r.id === id) && body.id && body.id !== id) {
-      throw new Error("id mismatch");
-    }
-    // Keep owner; hub admins cannot steal ownership via PUT.
+    // Id is assigned by the hub on create; clients cannot rename via PUT.
+    const rec = recorderFromBody(body, hub, false, id);
     hub.upsertRecorder({ ...rec, id });
     json(res, 200, recorderCreatedPayload(hub, req, id));
     return;
@@ -445,15 +442,27 @@ async function handleRecordersApi(
   res.writeHead(405).end("method not allowed\n");
 }
 
-function recorderFromBody(body: Record<string, unknown>, hub: Hub, isNew: boolean): RecorderConfig {
+/**
+ * Build a recorder from an Admin POST/PUT body.
+ * New instances always get a hub-assigned id (slug of the name, uniquified).
+ * Clients cannot pick or change ids — avoids collisions between users.
+ */
+function recorderFromBody(
+  body: Record<string, unknown>,
+  hub: Hub,
+  isNew: boolean,
+  existingId?: string,
+): RecorderConfig {
   const label = String(body.label ?? body.name ?? "").trim();
-  let id = String(body.id ?? "").trim();
-  if (!id) id = slugId(label || "recorder");
+  if (!label) throw new Error("name is required");
+  let id: string;
   if (isNew) {
-    let base = id;
-    let n = 2;
-    while (hub.config.recorders.some((r) => r.id === id)) {
-      id = `${base}-${n++}`;
+    id = allocateRecorderId(hub, label);
+  } else {
+    id = existingId || String(body.id ?? "").trim();
+    if (!id) throw new Error("recorder id required");
+    if (!hub.config.recorders.some((r) => r.id === id)) {
+      throw new Error("recorder not found");
     }
   }
   const mode = body.mode === "bridge" ? "bridge" : "pull";
@@ -474,7 +483,7 @@ function recorderFromBody(body: Record<string, unknown>, hub: Hub, isNew: boolea
       mode: "bridge",
       url: bridgePlaceholderUrl(id),
       bridgeToken,
-      ...(label ? { label } : {}),
+      label,
       ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
     };
   }
@@ -487,10 +496,21 @@ function recorderFromBody(body: Record<string, unknown>, hub: Hub, isNew: boolea
     id,
     mode: "pull",
     url,
-    ...(label ? { label } : {}),
+    label,
     ...(token ? { token } : {}),
     ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
   };
+}
+
+/** Unique hub id from the display name (`Home` → `home`, then `home-2`, …). */
+function allocateRecorderId(hub: Hub, label: string): string {
+  const base = slugId(label || "recorder");
+  let id = base;
+  let n = 2;
+  while (hub.config.recorders.some((r) => r.id === id)) {
+    id = `${base}-${n++}`;
+  }
+  return id;
 }
 
 function bridgePayload(req: IncomingMessage, full: RecorderConfig) {

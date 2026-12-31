@@ -146,8 +146,7 @@ grants. Connection changes are written to SQLite; the hub reconnects without a r
 
 | Field | What to enter |
 |---|---|
-| Name | Friendly label (`Home`) |
-| Id | Optional; unique on this hub (`home`). Auto-filled from the name when adding |
+| Name | Friendly label (`Home`). The hub assigns a unique id from this (not user-chosen) |
 | Connection | **Pull** or **Bridge** |
 | Recorder address | Pull only: dashboard URL (`http://host:8080`) |
 | Access token | Pull only: `trp_…` if TRP signing-in is on |
