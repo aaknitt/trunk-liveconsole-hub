@@ -1,9 +1,10 @@
-# Live Console Hub
+# Live Console Hub for Trunk Recorder Pro
 
-One place that **pulls live audio and talkgroup lists** from one or more
-[Trunk Recorder Pro](https://github.com/robotastic/trunk-recorder-pro) installs, and lets people
-**listen in a browser**. Many listeners share one connection per recorder (less load than each
-browser talking to TRP itself).
+A central hosted interface that pulls **live audio** from one or more
+[Trunk Recorder Pro](https://github.com/robotastic/trunk-recorder-pro) instances, and lets people
+listen live in a browser to multiple talkgroups at the same time (simultaneous rather than sequential listening). The central server fans out the data to connected listeners so that each TRP instance only needs to send audio up once.
+
+A live implementation of this is currently running at https://trpconsole.radioetcetera.dev but you can host your own if you'd like.  
 
 This is a separate product from the [Live Console](https://github.com/aaknitt/trunk-liveconsole)
 TRP interface, but the **Listen UI is that same codebase**: this hub depends on
@@ -24,9 +25,9 @@ npm ci   # links file:../trunk-liveconsole
 npm run dev
 ```
 
-### Production host (Hetzner)
+### Updating
 
-Repos live as git clones under `~/src/` (not zip copies). After you push to GitHub:
+Assming that repos live as git clones under `~/src/`:
 
 ```bash
 ~/src/trunk-liveconsole-hub/deploy.sh
@@ -61,13 +62,12 @@ Two connection modes (Admin → Add instance). **No TRP plugin** for either.
 | **Bridge** | TRP behind NAT; no inbound ports on the radio network | Companion on TRP PC → hub `/bridge` |
 
 **Full guide** (pros/cons, requirements, step-by-step including companion binaries and
-troubleshooting): **[docs/connecting.md](docs/connecting.md)** — same document is served on a
-running hub at **`/docs`** so you only maintain one file.
+troubleshooting): **[docs/connecting.md](docs/connecting.md)**
 
 Quick orientation:
 
-- **Pull** — paste TRP’s dashboard URL (+ View token if Sign-in is on). Hub must reach that port.
-- **Bridge** — Admin → Bridge → save → download `bridge.json` → run the companion next to TRP
+- **Pull** — paste TRP’s dashboard URL (+ View token if Sign-in is on). Hub must be able to reach that port.
+- **Bridge** — Admin → Bridge → save → download `bridge.json` → run the bridge companion app next to TRP
   (Node from [`bridge/`](bridge/README.md), or a CI single-file binary). TRP can stay on localhost.
 
 ---
@@ -100,8 +100,7 @@ per user**.
 ## Sharing model
 
 Each TRP instance the hub pulls has an **owner** (the user who added it when auth is on). Only that
-owner can change sharing for that instance — hub admins manage connections, not other people's
-share rules.
+owner can change sharing for that instance.
 
 **Audience tiers** (grants **stack as a union**). Admin **Sharing** is one page with three
 sections; each section edits a cascade tree of **instance → system → talkgroup** checkboxes:
@@ -122,8 +121,7 @@ becomes available** under that grant. Upstream TRP still uses one hub credential
 end-user ACLs are enforced only on the hub (catalog + interest/listen).
 
 Durable state (recorders, users, ownership, grants, private presets, sessions) lives in
-`data/hub.sqlite` (overridable with `HUB_STORE`). On first start the hub migrates legacy
-`config.json` recorders and `data/hub-store.json` into SQLite automatically. OIDC client secrets
+`data/hub.sqlite` (overridable with `HUB_STORE`). OIDC client secrets
 stay in `.env` — not the database.
 
 ---
@@ -146,8 +144,7 @@ written to SQLite; the hub reconnects without a restart.
 
 ## Config file (server settings only)
 
-[`config.example.json`](config.example.json) shows the shape. Recorders are **not** stored here
-anymore — use Admin (SQLite). Useful fields:
+[`config.example.json`](config.example.json) shows the shape. Useful fields:
 
 | Field | Meaning |
 |---|---|
@@ -180,10 +177,10 @@ API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,
 
 ---
 
-## Roadmap (later)
+## Potential Roadmap (TBD)
 
 - Named groups (share the same scope to many people at once)  
-- Shareable card layouts  
+- Shareable card layouts (currently shareable via JSON export/import)
 - Map / distance-ordered talkgroup pickers  
 - Reverse-proxy auth as an alternative to OIDC  
 - Optional Cloudflare Tunnel provisioning from Admin  
