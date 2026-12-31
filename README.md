@@ -1,10 +1,13 @@
 # Live Console Hub for Trunk Recorder Pro
 
-A central hosted interface that pulls **live audio** from one or more
+A central hosted interface that pulls **live audio and talkgroup lists** from one or more
 [Trunk Recorder Pro](https://github.com/robotastic/trunk-recorder-pro) instances, and lets people
-listen live in a browser to multiple talkgroups at the same time (simultaneous rather than sequential listening). The central server fans out the data to connected listeners so that each TRP instance only needs to send audio up once.
+listen live in a browser to multiple talkgroups at the same time (simultaneous rather than
+sequential listening). The hub fans out to connected listeners so each TRP instance only needs to
+send audio up once.
 
-A live implementation of this is currently running at https://trpconsole.radioetcetera.dev but you can host your own if you'd like.  
+A live implementation is running at https://trpconsole.radioetcetera.dev — you can host your own
+if you’d like.
 
 This is a separate product from the [Live Console](https://github.com/aaknitt/trunk-liveconsole)
 TRP interface, but the **Listen UI is that same codebase**: this hub depends on
@@ -27,7 +30,7 @@ npm run dev
 
 ### Updating
 
-Assming that repos live as git clones under `~/src/`:
+Assuming the repos live as git clones under `~/src/`:
 
 ```bash
 ~/src/trunk-liveconsole-hub/deploy.sh
@@ -62,13 +65,14 @@ Two connection modes (Admin → Add instance). **No TRP plugin** for either.
 | **Bridge** | TRP behind NAT; no inbound ports on the radio network | Companion on TRP PC → hub `/bridge` |
 
 **Full guide** (pros/cons, requirements, step-by-step including companion binaries and
-troubleshooting): **[docs/connecting.md](docs/connecting.md)**
+troubleshooting): **[docs/connecting.md](docs/connecting.md)** — same page on a running hub at
+**`/docs`**.
 
 Quick orientation:
 
 - **Pull** — paste TRP’s dashboard URL (+ View token if Sign-in is on). Hub must be able to reach that port.
-- **Bridge** — Admin → Bridge → save → download `bridge.json` → run the bridge companion app next to TRP
-  (Node from [`bridge/`](bridge/README.md), or a CI single-file binary). TRP can stay on localhost.
+- **Bridge** — Admin → Bridge → save → download `bridge.json` → run the bridge companion next to TRP
+  (Node from [`bridge/`](bridge/README.md), or a [release binary](https://github.com/aaknitt/trunk-liveconsole-hub/releases?q=bridge-v)). TRP can stay on localhost.
 
 ---
 
@@ -82,9 +86,11 @@ add cards, pick one talkgroup or a scan list, volume/pan, hold/skip on scan card
 3. **Add card** — choose mode (one talkgroup / scan / priority). A **one-talkgroup** card is tied to
    one recorder; **scan / priority** cards can mix talkgroups from several recorders (switch
    **Browse recorder** in the editor to add from another).
-4. Turn **Audio on** on a card; click **Start audio** once when the banner asks (browser rule).
+4. Turn **Audio on** on a card. If the browser needs a gesture first, use **Resume audio** on the
+   banner (or click the page / toggle audio again).
 5. Optional: **Layouts ▾** for compact cards, **Active cards only** (default on — only Audio-on
-   cards get live on-air metadata; uncheck to watch idle cards too), and saved layouts.
+   cards get live on-air metadata; uncheck to watch idle cards too), JSON export/import, and saved
+   layouts.
 
 Closing the tab stops your listen; other listeners are unaffected. The hub still uses a **single**
 upstream listen per recorder for everyone.
@@ -99,8 +105,9 @@ per user**.
 
 ## Sharing model
 
-Each TRP instance the hub pulls has an **owner** (the user who added it when auth is on). Only that
-owner can change sharing for that instance.
+Each TRP instance has an **owner** (the user who added it when auth is on). Only that owner can
+change sharing for that instance (hub admins manage connections; they don’t edit someone else’s
+share rules).
 
 **Audience tiers** (grants **stack as a union**). Admin **Sharing** is one page with three
 sections; each section edits a cascade tree of **instance → system → talkgroup** checkboxes:
@@ -144,7 +151,8 @@ written to SQLite; the hub reconnects without a restart.
 
 ## Config file (server settings only)
 
-[`config.example.json`](config.example.json) shows the shape. Useful fields:
+[`config.example.json`](config.example.json) shows the shape. Recorders are stored in SQLite via
+Admin, not in this file. Useful fields:
 
 | Field | Meaning |
 |---|---|
@@ -180,7 +188,7 @@ API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,
 ## Potential Roadmap (TBD)
 
 - Named groups (share the same scope to many people at once)  
-- Shareable card layouts (currently shareable via JSON export/import)
+- Easier layout sharing (JSON export/import already works; e.g. shareable links)
 - Map / distance-ordered talkgroup pickers  
 - Reverse-proxy auth as an alternative to OIDC  
 - Optional Cloudflare Tunnel provisioning from Admin  
