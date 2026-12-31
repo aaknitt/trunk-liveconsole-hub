@@ -61,8 +61,8 @@ async function loadMe() {
     lead.textContent = me.user?.hubAdmin
       ? "You are a hub admin: add/edit Trunk Recorder Pro connections. Instance owners set sharing for their own instances."
       : me.user
-        ? "Signed in. You can edit sharing for instances you own. Hub admins manage connections."
-        : "Sign in to administer instances or change sharing. Anonymous listeners only see public grants.";
+        ? "Signed in. You only see instances you own. Hub admins manage connections; you can edit sharing on yours."
+        : "Sign in to see your instances. Nothing is listed while signed out.";
   }
   if (me.auth === "oidc" && me.user) {
     try {
@@ -74,9 +74,29 @@ async function loadMe() {
   }
 }
 
+function signedInForAdmin() {
+  return me.auth !== "oidc" || !!me.user;
+}
+
 async function load() {
+  if (!signedInForAdmin()) {
+    render([]);
+    emptyEl.hidden = false;
+    emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
+    document.getElementById("formPanel").hidden = true;
+    hideBridgeConfig();
+    return;
+  }
   const r = await fetch("/api/recorders", { credentials: "same-origin" });
+  if (r.status === 401) {
+    render([]);
+    emptyEl.hidden = false;
+    emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
+    document.getElementById("formPanel").hidden = true;
+    return;
+  }
   const data = await r.json();
+  emptyEl.textContent = "None yet — add one below.";
   render(data.recorders || []);
 }
 

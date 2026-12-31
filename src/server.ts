@@ -73,7 +73,8 @@ async function handleHttp(hub: Hub, store: HubStore, req: IncomingMessage, res: 
 
   try {
     if (req.method === "GET" && path === "/health") {
-      json(res, 200, hub.health());
+      // With auth on, don't advertise instance names/URLs on a public health check.
+      json(res, 200, hub.health({ includeRecorders: !hub.aclEnabled }));
       return;
     }
 
@@ -380,7 +381,12 @@ async function handleRecordersApi(
   path: string,
 ): Promise<void> {
   if (req.method === "GET" && path === "/api/recorders") {
-    json(res, 200, { recorders: hub.listRecorders() });
+    // Auth on ⇒ sign-in required; each user only sees their own instances (hub admins see all).
+    if (hub.aclEnabled) {
+      requireAuthOn(hub, store, req);
+    }
+    const user = userFromRequest(store, req);
+    json(res, 200, { recorders: hub.listRecordersFor(user) });
     return;
   }
 

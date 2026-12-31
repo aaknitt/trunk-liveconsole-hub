@@ -107,7 +107,8 @@ Closing the tab stops your listen; other listeners are unaffected. The hub still
 upstream listen per recorder for everyone.
 
 With `auth: "off"`, if you can open the page you can listen (and if you can open Admin, you can
-change recorders). With OIDC on, anonymous listeners only see **public** grants; signed-in users
+change recorders). With OIDC on, Admin lists **nothing** until you sign in, then only **your**
+instances (hub admins see all). Anonymous listeners only see **public** grants; signed-in users
 get public + all-logged-in + any named grants for them. Cards and saved layouts stay **private
 per user**.
 

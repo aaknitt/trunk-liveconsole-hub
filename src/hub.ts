@@ -68,17 +68,23 @@ export class Hub {
     this.clients.clear();
   }
 
-  health() {
+  health(opts?: { includeRecorders?: boolean }) {
+    const includeRecorders = opts?.includeRecorders !== false;
     return {
       ok: true,
       auth: this.config.auth,
       catalogVersion: this.catalogVersion,
       clients: this.clients.size,
       clientFilters: [...this.clients.values()].reduce((n, c) => n + c.filters.length, 0),
-      recorders: this.listRecorders().map((r) => {
-        const up = this.upstreams.get(r.id);
-        return { ...r, audio: up?.audioStats() };
-      }),
+      recorderCount: this.config.recorders.length,
+      ...(includeRecorders
+        ? {
+            recorders: this.listRecorders().map((r) => {
+              const up = this.upstreams.get(r.id);
+              return { ...r, audio: up?.audioStats() };
+            }),
+          }
+        : {}),
     };
   }
 
@@ -87,6 +93,18 @@ export class Hub {
       const up = this.upstreams.get(r.id);
       return recorderPublic(r, !!up?.connected, up?.version);
     });
+  }
+
+  /**
+   * Admin list: with auth on, only the caller's own instances (hub admins see all).
+   * Never used for anonymous sessions when ACL is enabled — callers must require sign-in first.
+   */
+  listRecordersFor(user: { id: string; hubAdmin: boolean } | null | undefined) {
+    const all = this.listRecorders();
+    if (!this.aclEnabled) return all;
+    if (!user) return [];
+    if (user.hubAdmin) return all;
+    return all.filter((r) => r.ownerId === user.id);
   }
 
   getCatalog(): Catalog {
