@@ -29,14 +29,14 @@
       <strong>Connection modes</strong>
       <ol>
         <li>
-          <strong>Pull</strong> — the hub connects out to Trunk Recorder Pro.
+          <strong>Pull</strong> — this site connects out to Trunk Recorder Pro.
           TRP must be reachable from this hub (public IP/port, Tailscale, or a tunnel such as Cloudflare).
           Prefer turning <em>Sign-in</em> on in TRP and pasting a <strong>View</strong> access token here.
         </li>
         <li>
-          <strong>Bridge</strong> — Trunk Recorder Pro stays on localhost; a small agent on that machine
+          <strong>Bridge</strong> — Trunk Recorder Pro stays on localhost; a small companion agent program on that machine
           connects out to this hub (no inbound ports on the TRP network).
-          After you save, use <strong>Download bridge.json</strong> on that instance in the list below.
+          After you save, use <strong>Download bridge.json</strong> on that instance in the list below to copy the configuration file to the TRP machine.
         </li>
       </ol>
     </div>
@@ -71,14 +71,13 @@
           <input id="label" required maxlength="80" placeholder="Home" autocomplete="off" />
         </label>
         <p class="hint">
-          Shown in the listen UI. The hub assigns a unique id from this name (you never pick the id —
-          that avoids collisions when more than one person adds an instance).
+          Shown to users in the listen UI.
         </p>
         <label class="field">
           Connection mode
           <select id="mode" required>
-            <option value="pull">Pull — hub connects to Trunk Recorder Pro</option>
-            <option value="bridge">Bridge — TRP agent connects to this hub</option>
+            <option value="pull">Pull — this site connects to Trunk Recorder Pro via an exposed port, Tailscale funnel, or other tunnel</option>
+            <option value="bridge">Bridge — TRP companion agent program runs on the same machine as Trunk Recorder Pro and connects it to this hub.  No inbound ports on the TRP network are required.</option>
           </select>
         </label>
         <p class="hint" id="modeHint"></p>
@@ -123,8 +122,8 @@
       <h3 id="shareTitle">Sharing</h3>
       <p class="hint">
         Owners set who can listen. Access <strong>stacks</strong>: Public already includes signed-in users;
-        Logged-in is only for extras anonymous visitors must not see; Individuals add more for specific people.
-        Check an instance for the whole recorder, or expand to pick systems and talkgroups.
+        Logged-in is only for extras anonymous visitors will not see; Individuals add more for specific people.
+        Check an instance for the whole recorder, or expand to pick individual systems and talkgroups.
       </p>
 
       <section class="share-section">
@@ -135,23 +134,21 @@
 
       <section class="share-section">
         <h4>All logged-in users</h4>
-        <p class="hint">Extras for signed-in users only — do not re-check what is already Public.</p>
+        <p class="hint">Extras for signed-in users only — do not need to re-check what is already Public.</p>
         <div id="shareLoggedInTree" class="share-tree"></div>
       </section>
 
       <section class="share-section">
         <h4>Individual access</h4>
         <p class="hint">
-          Emails and pending invite links. Give invites a short note (“Dan Discord”). After claim, the
-          row becomes their email and keeps the note.
+          Emails and pending invite links. Give invites a short note (“Dan Discord”). After they use the link, the
+          their email will show up in the list and the note will be saved.
         </p>
         <div id="sharePeople"></div>
         <div id="shareComposer" class="share-composer" hidden>
           <h4 id="shareComposerTitle">Add</h4>
           <p class="hint" id="shareComposerHint"></p>
           <div class="row" id="shareComposerKindRow" hidden style="margin-bottom:8px">
-            <label class="share-node-row"><input type="radio" name="shareComposerKind" value="email" checked /> Email</label>
-            <label class="share-node-row"><input type="radio" name="shareComposerKind" value="invite" /> Invite link</label>
           </div>
           <label class="field"><span id="shareComposerFieldName">Value</span>
             <input id="shareComposerInput" autocomplete="off" />
