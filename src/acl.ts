@@ -20,7 +20,7 @@ export interface ShareGrant {
   talkgroups: TgRef[];
   /**
    * When audience === "users": allowed people by email (lowercase).
-   * Works before they have ever signed in — match kicks in on first OIDC login.
+   * Prefer one email per grant in the Admin UI; multiple emails still match for legacy rows.
    */
   emails: string[];
   /**
@@ -28,6 +28,8 @@ export interface ShareGrant {
    * writes emails only so we never need a hub-wide user directory.
    */
   userIds: string[];
+  /** Optional note (“Dan Discord”) — especially useful after an invite is claimed. */
+  label?: string;
 }
 
 /** Who is asking — anonymous when userId is null. */
@@ -66,6 +68,7 @@ export function defaultPublicGrant(recorderId: string, id = `grant-${recorderId}
     talkgroups: [],
     emails: [],
     userIds: [],
+    label: "",
   };
 }
 

@@ -36,12 +36,31 @@ export interface ShareInvite {
   expiresAt: number;
   claimedAt: number | null;
   claimedBy: string | null;
+  /** Email that claimed the invite (set on burn). */
+  claimedEmail: string | null;
   revokedAt: number | null;
+  /** Memorable note (“Dan Discord”) — copied onto the email grant when claimed. */
+  label: string;
   systems: string[];
   talkgroups: TgRef[];
 }
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface InviteRow {
+  token: string;
+  recorderId: string;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  claimedAt: number | null;
+  claimedBy: string | null;
+  claimedEmail: string | null;
+  revokedAt: number | null;
+  label: string | null;
+  systems: string;
+  talkgroups: string;
+}
 
 interface LegacyStoreData {
   version?: number;
@@ -323,7 +342,7 @@ export class HubStore {
       .prepare(
         `SELECT id, recorder_id AS recorderId, audience, systems_json AS systems,
                 talkgroups_json AS talkgroups, user_ids_json AS userIds,
-                emails_json AS emails
+                emails_json AS emails, label
          FROM grants ORDER BY recorder_id, id`,
       )
       .all() as Array<{
@@ -334,6 +353,7 @@ export class HubStore {
       talkgroups: string;
       userIds: string;
       emails: string | null;
+      label: string | null;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -343,6 +363,7 @@ export class HubStore {
       talkgroups: JSON.parse(r.talkgroups) as ShareGrant["talkgroups"],
       emails: r.emails ? (JSON.parse(r.emails) as string[]) : [],
       userIds: JSON.parse(r.userIds) as string[],
+      label: r.label ?? "",
     }));
   }
 
@@ -369,6 +390,7 @@ export class HubStore {
           talkgroups: g.talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
           emails: [...(g.emails ?? [])],
           userIds: [...(g.userIds ?? [])],
+          label: g.label?.trim() || "",
         });
       }
       const n = (
@@ -388,8 +410,8 @@ export class HubStore {
   private insertGrant(g: ShareGrant): void {
     this.db
       .prepare(
-        `INSERT INTO grants (id, recorder_id, audience, systems_json, talkgroups_json, user_ids_json, emails_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO grants (id, recorder_id, audience, systems_json, talkgroups_json, user_ids_json, emails_json, label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         g.id,
@@ -399,6 +421,7 @@ export class HubStore {
         JSON.stringify(g.talkgroups),
         JSON.stringify(g.userIds ?? []),
         JSON.stringify(g.emails ?? []),
+        g.label?.trim() || "",
       );
   }
 
@@ -456,6 +479,7 @@ export class HubStore {
   createInvite(opts: {
     recorderId: string;
     createdBy: string;
+    label?: string;
     systems?: string[];
     talkgroups?: TgRef[];
     ttlMs?: number;
@@ -463,6 +487,7 @@ export class HubStore {
     const token = randomBytes(24).toString("base64url");
     const createdAt = Date.now();
     const expiresAt = createdAt + (opts.ttlMs ?? INVITE_TTL_MS);
+    const label = (opts.label ?? "").trim();
     const systems = [...(opts.systems ?? [])];
     const talkgroups = (opts.talkgroups ?? []).map((t) => ({
       system: t.system,
@@ -472,8 +497,8 @@ export class HubStore {
       .prepare(
         `INSERT INTO invites (
            token, recorder_id, created_by, created_at, expires_at,
-           claimed_at, claimed_by, revoked_at, systems_json, talkgroups_json
-         ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+           claimed_at, claimed_by, claimed_email, revoked_at, label, systems_json, talkgroups_json
+         ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?)`,
       )
       .run(
         token,
@@ -481,6 +506,7 @@ export class HubStore {
         opts.createdBy,
         createdAt,
         expiresAt,
+        label,
         JSON.stringify(systems),
         JSON.stringify(talkgroups),
       );
@@ -492,7 +518,9 @@ export class HubStore {
       expiresAt,
       claimedAt: null,
       claimedBy: null,
+      claimedEmail: null,
       revokedAt: null,
+      label,
       systems,
       talkgroups,
     };
@@ -503,24 +531,12 @@ export class HubStore {
       .prepare(
         `SELECT token, recorder_id AS recorderId, created_by AS createdBy,
                 created_at AS createdAt, expires_at AS expiresAt,
-                claimed_at AS claimedAt, claimed_by AS claimedBy, revoked_at AS revokedAt,
+                claimed_at AS claimedAt, claimed_by AS claimedBy, claimed_email AS claimedEmail,
+                revoked_at AS revokedAt, label,
                 systems_json AS systems, talkgroups_json AS talkgroups
          FROM invites WHERE token = ?`,
       )
-      .get(token) as
-      | {
-          token: string;
-          recorderId: string;
-          createdBy: string;
-          createdAt: number;
-          expiresAt: number;
-          claimedAt: number | null;
-          claimedBy: string | null;
-          revokedAt: number | null;
-          systems: string;
-          talkgroups: string;
-        }
-      | undefined;
+      .get(token) as InviteRow | undefined;
     return row ? this.mapInvite(row) : undefined;
   }
 
@@ -529,28 +545,18 @@ export class HubStore {
       .prepare(
         `SELECT token, recorder_id AS recorderId, created_by AS createdBy,
                 created_at AS createdAt, expires_at AS expiresAt,
-                claimed_at AS claimedAt, claimed_by AS claimedBy, revoked_at AS revokedAt,
+                claimed_at AS claimedAt, claimed_by AS claimedBy, claimed_email AS claimedEmail,
+                revoked_at AS revokedAt, label,
                 systems_json AS systems, talkgroups_json AS talkgroups
          FROM invites WHERE recorder_id = ?
          ORDER BY created_at DESC`,
       )
-      .all(recorderId) as Array<{
-      token: string;
-      recorderId: string;
-      createdBy: string;
-      createdAt: number;
-      expiresAt: number;
-      claimedAt: number | null;
-      claimedBy: string | null;
-      revokedAt: number | null;
-      systems: string;
-      talkgroups: string;
-    }>;
+      .all(recorderId) as InviteRow[];
     return rows.map((r) => this.mapInvite(r));
   }
 
   /**
-   * Burn a single-use invite and attach a users grant for the claimer's email.
+   * Burn a single-use invite and attach a one-email users grant (label preserved).
    * Throws with a short message on invalid / expired / already claimed / revoked.
    */
   claimInvite(token: string, user: HubUser): ShareInvite {
@@ -564,14 +570,14 @@ export class HubStore {
       if (inv.claimedAt) throw new Error("invite already used");
       if (inv.expiresAt <= Date.now()) throw new Error("invite expired");
 
-      this.addEmailToUsersGrant(inv.recorderId, email, inv.systems, inv.talkgroups);
+      this.upsertPersonGrant(inv.recorderId, email, inv.label, inv.systems, inv.talkgroups);
       const claimedAt = Date.now();
       const info = this.db
         .prepare(
-          `UPDATE invites SET claimed_at = ?, claimed_by = ?
+          `UPDATE invites SET claimed_at = ?, claimed_by = ?, claimed_email = ?
            WHERE token = ? AND claimed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
         )
-        .run(claimedAt, user.id, token, claimedAt);
+        .run(claimedAt, user.id, email, token, claimedAt);
       if (info.changes !== 1) throw new Error("invite already used");
       const after = this.getInvite(token);
       if (!after?.claimedAt) throw new Error("invite already used");
@@ -594,18 +600,7 @@ export class HubStore {
     return info.changes > 0;
   }
 
-  private mapInvite(row: {
-    token: string;
-    recorderId: string;
-    createdBy: string;
-    createdAt: number;
-    expiresAt: number;
-    claimedAt: number | null;
-    claimedBy: string | null;
-    revokedAt: number | null;
-    systems: string;
-    talkgroups: string;
-  }): ShareInvite {
+  private mapInvite(row: InviteRow): ShareInvite {
     return {
       token: row.token,
       recorderId: row.recorderId,
@@ -614,19 +609,25 @@ export class HubStore {
       expiresAt: row.expiresAt,
       claimedAt: row.claimedAt,
       claimedBy: row.claimedBy,
+      claimedEmail: row.claimedEmail,
       revokedAt: row.revokedAt,
+      label: row.label ?? "",
       systems: JSON.parse(row.systems) as string[],
       talkgroups: JSON.parse(row.talkgroups) as TgRef[],
     };
   }
 
-  /** Merge email into an existing users grant with the same scope, or create one. */
-  private addEmailToUsersGrant(
+  /**
+   * One email ↔ one users grant (same scope). Updates label if the grant already exists.
+   */
+  private upsertPersonGrant(
     recorderId: string,
     email: string,
+    label: string,
     systems: string[],
     talkgroups: TgRef[],
   ): void {
+    const e = normalizeEmail(email);
     const scopeKey = (g: ShareGrant) =>
       `${JSON.stringify([...g.systems].sort())}|${JSON.stringify(
         g.talkgroups
@@ -643,11 +644,15 @@ export class HubStore {
       userIds: [],
     });
     const grants = this.grantsFor(recorderId);
-    const match = grants.find((g) => g.audience === "users" && scopeKey(g) === want);
+    const match = grants.find(
+      (g) =>
+        g.audience === "users" &&
+        g.emails.length === 1 &&
+        normalizeEmail(g.emails[0]) === e &&
+        scopeKey(g) === want,
+    );
     if (match) {
-      if (!match.emails.some((e) => normalizeEmail(e) === email)) {
-        match.emails = [...match.emails, email];
-      }
+      if (label.trim() && !match.label) match.label = label.trim();
       this.setGrants(recorderId, grants);
       return;
     }
@@ -657,8 +662,9 @@ export class HubStore {
       audience: "users",
       systems: [...systems],
       talkgroups: talkgroups.map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
-      emails: [email],
+      emails: [e],
       userIds: [],
+      label: label.trim(),
     });
     this.setGrants(recorderId, grants);
   }
@@ -702,7 +708,8 @@ export class HubStore {
         systems_json TEXT NOT NULL,
         talkgroups_json TEXT NOT NULL,
         user_ids_json TEXT NOT NULL,
-        emails_json TEXT NOT NULL DEFAULT '[]'
+        emails_json TEXT NOT NULL DEFAULT '[]',
+        label TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS grants_recorder ON grants(recorder_id);
       CREATE TABLE IF NOT EXISTS presets (
@@ -720,16 +727,28 @@ export class HubStore {
         expires_at INTEGER NOT NULL,
         claimed_at INTEGER,
         claimed_by TEXT,
+        claimed_email TEXT,
         revoked_at INTEGER,
+        label TEXT NOT NULL DEFAULT '',
         systems_json TEXT NOT NULL DEFAULT '[]',
         talkgroups_json TEXT NOT NULL DEFAULT '[]'
       );
       CREATE INDEX IF NOT EXISTS invites_recorder ON invites(recorder_id);
     `);
-    // Existing DBs created before email-based sharing.
+    // Existing DBs created before email-based sharing / labels.
     const grantCols = this.db.prepare(`PRAGMA table_info(grants)`).all() as Array<{ name: string }>;
     if (!grantCols.some((c) => c.name === "emails_json")) {
       this.db.exec(`ALTER TABLE grants ADD COLUMN emails_json TEXT NOT NULL DEFAULT '[]'`);
+    }
+    if (!grantCols.some((c) => c.name === "label")) {
+      this.db.exec(`ALTER TABLE grants ADD COLUMN label TEXT NOT NULL DEFAULT ''`);
+    }
+    const inviteCols = this.db.prepare(`PRAGMA table_info(invites)`).all() as Array<{ name: string }>;
+    if (inviteCols.length && !inviteCols.some((c) => c.name === "label")) {
+      this.db.exec(`ALTER TABLE invites ADD COLUMN label TEXT NOT NULL DEFAULT ''`);
+    }
+    if (inviteCols.length && !inviteCols.some((c) => c.name === "claimed_email")) {
+      this.db.exec(`ALTER TABLE invites ADD COLUMN claimed_email TEXT`);
     }
   }
 
@@ -778,6 +797,7 @@ export class HubStore {
           talkgroups: (g.talkgroups ?? []).map((t) => ({ system: t.system, talkgroup: t.talkgroup })),
           emails: [...((g as ShareGrant).emails ?? [])],
           userIds: [...(g.userIds ?? [])],
+          label: (g as ShareGrant).label ?? "",
         });
       }
       for (const p of raw.presets ?? []) {

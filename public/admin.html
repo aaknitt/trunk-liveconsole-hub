@@ -121,19 +121,22 @@
     <div class="panel" id="sharePanel" hidden>
       <h3 id="shareTitle">Sharing</h3>
       <p class="hint">
-        Only the instance owner can change these rules. Each grant’s <strong>Audience</strong> is who gets
-        the systems/talkgroups below (blank = whole instance): public, all logged-in users, certain emails,
-        or a single-use invite link (Discord/SMS when you don’t know their Google email).
+        Only the instance owner can change these rules. One row per person or pending invite
+        (plus optional public / all-logged-in rows). Systems and talkgroups blank = whole instance.
+        Give invites a short note (“Dan Discord”) so you can tell unused links apart; after claim the row shows their email and keeps the note.
       </p>
       <div id="shareGrants"></div>
       <div class="row" style="margin-top:12px">
-        <button class="btn" type="button" id="addGrantBtn">Add grant</button>
+        <button class="btn" type="button" id="addEmailBtn">Add email</button>
+        <button class="btn" type="button" id="addInviteBtn">Add invite link</button>
+        <button class="btn" type="button" id="addPublicBtn">Add public</button>
+        <button class="btn" type="button" id="addLoggedInBtn">Add all logged-in</button>
         <button class="btn primary" type="button" id="saveGrantsBtn">Save sharing</button>
       </div>
       <p class="err" id="shareErr" hidden></p>
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js?v=9" type="module"></script>
+  <script src="/admin.js?v=11" type="module"></script>
 </body>
 </html>

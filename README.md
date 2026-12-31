@@ -120,15 +120,18 @@ Each TRP instance the hub pulls has an **owner** (the user who added it when aut
 owner can change sharing for that instance — hub admins manage connections, not other people's
 share rules.
 
-**Audience tiers** (grants stack; effective access is the union):
+**Audience tiers** (grants stack; effective access is the union). Admin Sharing is **one row per
+person or pending invite** (plus optional public / all-logged-in rows):
 
 1. **Public** — anonymous visitors  
 2. **All logged-in users** — any authenticated hub user  
-3. **Certain emails** — type addresses (no hub user directory); access applies when they sign in  
-4. **Invite link** (Audience on a grant) — single-use URL for Discord/SMS when you don’t know their
-   email; systems/talkgroups on that grant are what the link shares (blank = whole instance). They
-   sign in, the link is burned, and they get a matching email grant. Unused links expire after 7
-   days; owners can revoke pending ones.
+3. **Email** — one address per row (no hub user directory); optional short note (“Dan Discord”).
+   Access applies when they sign in with that Google address.  
+4. **Invite link** — single-use URL for Discord/SMS when you don’t know their email yet. Give the
+   row a note so you can tell unused links apart; after claim the row becomes an email grant and
+   keeps the note. Scope is systems/talkgroups on that row (blank = whole instance). Unused links
+   expire after 7 days; owners can revoke pending ones. Use **Copy scope to new…** to clone an
+   allowlist onto more emails or invites.
 
 Each grant is an **allowlist** of systems and/or talkgroups (empty systems + empty talkgroups =
 the whole recorder). Default for a newly added instance: one **public** full-recorder grant.
@@ -197,7 +200,7 @@ API sketch: `GET /health`, `GET /catalog`, `GET|POST /api/recorders`,
 
 ## Roadmap (later)
 
-- Groups / invite links (beyond the flat named-user list)  
+- Named groups (share the same scope to many people at once)  
 - Shareable card layouts  
 - Map / distance-ordered talkgroup pickers  
 - Reverse-proxy auth as an alternative to OIDC  

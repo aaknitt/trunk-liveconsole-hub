@@ -347,7 +347,9 @@ function invitePublic(
     expiresAt: number;
     claimedAt: number | null;
     claimedBy: string | null;
+    claimedEmail: string | null;
     revokedAt: number | null;
+    label: string;
     systems: string[];
     talkgroups: { system: string; talkgroup: number }[];
   },
@@ -370,7 +372,9 @@ function invitePublic(
     expiresAt: inv.expiresAt,
     claimedAt: inv.claimedAt,
     claimedBy: inv.claimedBy,
+    claimedEmail: inv.claimedEmail,
     revokedAt: inv.revokedAt,
+    label: inv.label,
     systems: inv.systems,
     talkgroups: inv.talkgroups,
     scope,
@@ -424,7 +428,8 @@ async function handleRecorderInvites(
           return { system, talkgroup };
         })
       : [];
-    const inv = store.createInvite({ recorderId, createdBy: user.id, systems, talkgroups });
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    const inv = store.createInvite({ recorderId, createdBy: user.id, label, systems, talkgroups });
     json(res, 201, { invite: invitePublic(inv, req, hub) });
     return;
   }
@@ -593,17 +598,39 @@ async function handleGrants(
   res.writeHead(405).end("method not allowed\n");
 }
 
-/** Admin view: prefer emails; expand legacy userIds to emails for editing without a directory. */
+/**
+ * Admin view: one row per email for users grants (split legacy multi-email rows).
+ * Resolve legacy userIds to emails without exposing a directory elsewhere.
+ */
 function grantsForAdmin(store: HubStore, recorderId: string): ShareGrant[] {
-  return store.grantsFor(recorderId).map((g) => {
-    if (g.audience !== "users") return { ...g, emails: [], userIds: [] };
+  const out: ShareGrant[] = [];
+  for (const g of store.grantsFor(recorderId)) {
+    if (g.audience !== "users") {
+      out.push({ ...g, emails: [], userIds: [], label: g.label ?? "" });
+      continue;
+    }
     const emails = new Set(g.emails.map((e) => e.trim().toLowerCase()).filter(Boolean));
     for (const id of g.userIds) {
       const u = store.userById(id);
       if (u?.email) emails.add(u.email.trim().toLowerCase());
     }
-    return { ...g, emails: [...emails].sort(), userIds: [] };
-  });
+    const list = [...emails].sort();
+    if (list.length <= 1) {
+      out.push({ ...g, emails: list, userIds: [], label: g.label ?? "" });
+      continue;
+    }
+    // Split legacy multi-email grants so the UI is one person per row.
+    for (const email of list) {
+      out.push({
+        ...g,
+        id: randomUUID(),
+        emails: [email],
+        userIds: [],
+        label: g.label ?? "",
+      });
+    }
+  }
+  return out;
 }
 
 function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant {
@@ -638,10 +665,11 @@ function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant
         ),
       ]
     : [];
-  // Legacy grants may still send userIds; keep them for matching until rewritten as emails.
-  const userIds = Array.isArray(g.userIds) ? g.userIds.map((u) => String(u)).filter(Boolean) : [];
-  if (audience === "users" && emails.length === 0 && userIds.length === 0) {
-    throw new Error(`grants[${index}]: audience "certain users" needs at least one email`);
+  const label = typeof g.label === "string" ? g.label.trim() : "";
+  if (audience === "users") {
+    if (emails.length !== 1) {
+      throw new Error(`grants[${index}]: each person grant needs exactly one email`);
+    }
   }
   return {
     id: typeof g.id === "string" && g.id ? g.id : randomUUID(),
@@ -650,7 +678,8 @@ function parseGrant(raw: unknown, recorderId: string, index: number): ShareGrant
     systems,
     talkgroups,
     emails: audience === "users" ? emails : [],
-    userIds: audience === "users" ? userIds : [],
+    userIds: [],
+    label: audience === "users" ? label : "",
   };
 }
 

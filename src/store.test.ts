@@ -150,11 +150,20 @@ describe("HubStore", () => {
       email: "guest@x.com",
       adminEmails: [],
     });
-    const inv = s.createInvite({ recorderId: "home", createdBy: owner.id });
+    const inv = s.createInvite({
+      recorderId: "home",
+      createdBy: owner.id,
+      label: "Dan Discord",
+      systems: ["county"],
+    });
+    expect(inv.label).toBe("Dan Discord");
     const claimed = s.claimInvite(inv.token, guest);
     expect(claimed.claimedBy).toBe(guest.id);
+    expect(claimed.claimedEmail).toBe("guest@x.com");
     const usersGrant = s.grantsFor("home").find((g) => g.audience === "users");
-    expect(usersGrant?.emails).toContain("guest@x.com");
+    expect(usersGrant?.emails).toEqual(["guest@x.com"]);
+    expect(usersGrant?.label).toBe("Dan Discord");
+    expect(usersGrant?.systems).toEqual(["county"]);
     expect(() => s.claimInvite(inv.token, guest)).toThrow(/already used/);
   });
 
