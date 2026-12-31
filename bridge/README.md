@@ -56,7 +56,11 @@ Point `WorkingDirectory` at this folder and start `node dist/index.js /path/to/b
 GitHub Actions (`.github/workflows/bridge-binaries.yml`) cross-compiles with
 `bun build --compile` for Linux/Windows/macOS (amd64 + arm64 where applicable).
 
-- Push a tag `bridge-v0.1.0` → builds + GitHub Release assets  
-- Or run the workflow manually → download the artifact  
+- Push a tag `bridge-v0.1.0` → builds + GitHub Release (one asset per OS/arch)
+- Or run **Bridge binaries** manually → download the artifact for your platform only:
+  - `liveconsole-bridge-linux-amd64`
+  - `liveconsole-bridge-linux-arm64` (Raspberry Pi 64-bit, etc.)
+  - `liveconsole-bridge-windows-amd64`
+  - `liveconsole-bridge-darwin-amd64` / `liveconsole-bridge-darwin-arm64`
 
 Operators can skip Node and run the matching binary next to `bridge.json`.

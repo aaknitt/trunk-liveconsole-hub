@@ -1,5 +1,5 @@
-# Cross-compile single-file bridge binaries with Bun (all targets from one Linux runner)
-# and attach them to a GitHub Release on tags like bridge-v0.1.0.
+# Cross-compile single-file bridge binaries with Bun (all targets from one Linux runner).
+# Each OS/arch is uploaded as its own Actions artifact (and as separate Release assets on tags).
 
 name: Bridge binaries
 
@@ -65,15 +65,44 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: liveconsole-bridge-binaries
-          path: dist-bridge/*
+          name: liveconsole-bridge-linux-amd64
+          path: dist-bridge/liveconsole-bridge-linux-amd64
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liveconsole-bridge-linux-arm64
+          path: dist-bridge/liveconsole-bridge-linux-arm64
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liveconsole-bridge-windows-amd64
+          path: dist-bridge/liveconsole-bridge-windows-amd64.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liveconsole-bridge-darwin-amd64
+          path: dist-bridge/liveconsole-bridge-darwin-amd64
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liveconsole-bridge-darwin-arm64
+          path: dist-bridge/liveconsole-bridge-darwin-arm64
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/bridge-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-bridge/*
+          files: |
+            dist-bridge/liveconsole-bridge-linux-amd64
+            dist-bridge/liveconsole-bridge-linux-arm64
+            dist-bridge/liveconsole-bridge-windows-amd64.exe
+            dist-bridge/liveconsole-bridge-darwin-amd64
+            dist-bridge/liveconsole-bridge-darwin-arm64
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
