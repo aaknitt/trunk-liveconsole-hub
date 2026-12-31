@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
-import { type Audience, type ShareGrant } from "./acl.js";
+import { normalizeEmail, type Audience, type ShareGrant } from "./acl.js";
 import {
   clearSessionCookie,
   oidcExchangeCode,
@@ -19,6 +19,14 @@ import {
 import { BRIDGE_API, newBridgeToken, parseBridgeJson } from "./bridgeProtocol.js";
 import { bridgePlaceholderUrl, type RecorderConfig } from "./config.js";
 import type { Hub } from "./hub.js";
+import {
+  grantsToScopeByRecorder,
+  peopleFromGrants,
+  rebuildGrantsForRecorder,
+  type PersonSharing,
+  type RecorderScope,
+  type ScopeByRecorder,
+} from "./sharingTree.js";
 import type { HubStore } from "./store.js";
 import { recorderWsUrl, slugId } from "./urls.js";
 
@@ -112,6 +120,11 @@ async function handleHttp(hub: Hub, store: HubStore, req: IncomingMessage, res: 
     if (req.method === "GET" && path === "/catalog") {
       const principal = principalFromUser(userFromRequest(store, req));
       json(res, 200, { version: hub.health().catalogVersion, ...hub.catalogFor(principal) });
+      return;
+    }
+
+    if (path === "/api/admin/catalog" || path === "/api/sharing") {
+      await handleSharingApi(hub, store, req, res, path);
       return;
     }
 
@@ -322,6 +335,147 @@ function requireOwnerOrAdmin(hub: Hub, store: HubStore, req: IncomingMessage, re
     return user;
   }
   throw new Error("forbidden");
+}
+
+/** Recorders whose sharing the caller may edit (owner, or hub admin on orphan). */
+function sharingEditableRecorders(hub: Hub, store: HubStore, req: IncomingMessage): RecorderConfig[] {
+  const all = hub.config.recorders;
+  if (!hub.aclEnabled) return [...all];
+  const user = userFromRequest(store, req);
+  if (!user) throw new Error("sign in required");
+  return all.filter((r) => {
+    if (r.ownerId === user.id) return true;
+    return user.hubAdmin && !r.ownerId;
+  });
+}
+
+function parseRecorderScope(raw: unknown, label: string): RecorderScope {
+  if (!raw || typeof raw !== "object") throw new Error(`${label} must be an object`);
+  const o = raw as Record<string, unknown>;
+  const systems = Array.isArray(o.systems) ? o.systems.map((s) => String(s)).filter(Boolean) : [];
+  const talkgroups = Array.isArray(o.talkgroups)
+    ? o.talkgroups.map((t, i) => {
+        if (!t || typeof t !== "object") throw new Error(`${label}.talkgroups[${i}] required`);
+        const T = t as Record<string, unknown>;
+        const system = String(T.system ?? "");
+        const talkgroup = Number(T.talkgroup);
+        if (!system || !Number.isInteger(talkgroup)) throw new Error(`${label}.talkgroups[${i}] needs system + talkgroup`);
+        return { system, talkgroup };
+      })
+    : [];
+  return { systems, talkgroups };
+}
+
+function parseScopeByRecorder(raw: unknown, label: string, allowed: Set<string>): ScopeByRecorder {
+  if (raw == null) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${label} must be an object`);
+  const out: ScopeByRecorder = {};
+  for (const [recorderId, scope] of Object.entries(raw as Record<string, unknown>)) {
+    if (!allowed.has(recorderId)) throw new Error(`${label}: unknown or forbidden recorder "${recorderId}"`);
+    out[recorderId] = parseRecorderScope(scope, `${label}.${recorderId}`);
+  }
+  return out;
+}
+
+async function handleSharingApi(
+  hub: Hub,
+  store: HubStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<void> {
+  const editable = sharingEditableRecorders(hub, store, req);
+  const allowedIds = new Set(editable.map((r) => r.id));
+
+  if (req.method === "GET" && path === "/api/admin/catalog") {
+    const cat = hub.catalogForRecorders([...allowedIds]);
+    // Ensure every editable recorder appears even if not yet in the live catalog.
+    const seen = new Set(cat.recorders.map((r) => r.id));
+    for (const r of editable) {
+      if (seen.has(r.id)) continue;
+      cat.recorders.push({
+        id: r.id,
+        ...(r.label ? { label: r.label } : {}),
+        connected: false,
+        capabilities: [],
+      });
+    }
+    cat.recorders.sort((a, b) => a.id.localeCompare(b.id));
+    json(res, 200, { version: hub.health().catalogVersion, ...cat });
+    return;
+  }
+
+  if (path !== "/api/sharing") {
+    res.writeHead(405).end("method not allowed\n");
+    return;
+  }
+
+  if (req.method === "GET") {
+    const grants = store.allGrants().filter((g) => allowedIds.has(g.recorderId));
+    const invites = editable.flatMap((r) =>
+      store.listInvites(r.id).filter((i) => !i.claimedAt && !i.revokedAt && i.expiresAt > Date.now()),
+    );
+    json(res, 200, {
+      recorders: editable.map((r) => ({
+        id: r.id,
+        label: r.label ?? r.id,
+        ownerId: r.ownerId ?? null,
+      })),
+      public: grantsToScopeByRecorder(grants, "public"),
+      loggedIn: grantsToScopeByRecorder(grants, "logged_in"),
+      people: peopleFromGrants(grants),
+      invites: invites.map((i) => invitePublic(i, req, hub)),
+    });
+    return;
+  }
+
+  if (req.method === "PUT") {
+    const body = await readJson(req);
+    const publicScopes = parseScopeByRecorder(body.public, "public", allowedIds);
+    const loggedInScopes = parseScopeByRecorder(body.loggedIn, "loggedIn", allowedIds);
+    const peopleRaw = Array.isArray(body.people) ? body.people : [];
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const people: PersonSharing[] = peopleRaw.map((p, i) => {
+      if (!p || typeof p !== "object") throw new Error(`people[${i}] must be an object`);
+      const P = p as Record<string, unknown>;
+      const email = normalizeEmail(String(P.email ?? ""));
+      if (!email || !emailRe.test(email)) throw new Error(`people[${i}]: bad email`);
+      const label = typeof P.label === "string" ? P.label.trim() : "";
+      const scopes = parseScopeByRecorder(P.scopes, `people[${i}].scopes`, allowedIds);
+      return { email, label, scopes };
+    });
+    // Dedupe by email (last wins).
+    const byEmail = new Map<string, PersonSharing>();
+    for (const p of people) byEmail.set(p.email, p);
+    const peopleList = [...byEmail.values()];
+
+    for (const rec of editable) {
+      // Claiming an orphan when a hub admin saves sharing.
+      if (hub.aclEnabled) {
+        const user = userFromRequest(store, req);
+        if (user && !rec.ownerId && user.hubAdmin) {
+          hub.upsertRecorder({ ...rec, ownerId: user.id });
+        }
+      }
+      const grants = rebuildGrantsForRecorder(
+        rec.id,
+        publicScopes[rec.id],
+        loggedInScopes[rec.id],
+        peopleList,
+      );
+      store.setGrants(rec.id, grants.map((g) => ({ ...g, id: g.id || randomUUID() })));
+    }
+    hub.pushCatalogs();
+    const grants = store.allGrants().filter((g) => allowedIds.has(g.recorderId));
+    json(res, 200, {
+      public: grantsToScopeByRecorder(grants, "public"),
+      loggedIn: grantsToScopeByRecorder(grants, "logged_in"),
+      people: peopleFromGrants(grants),
+    });
+    return;
+  }
+
+  res.writeHead(405).end("method not allowed\n");
 }
 
 function publicOrigin(req: IncomingMessage, hub: Hub): string {

@@ -14,6 +14,7 @@
       <nav>
         <a href="/">Listen</a>
         <a href="/admin"><strong>Admin</strong></a>
+        <a href="#sharePanel" id="shareNavLink">Sharing</a>
         <a href="/auth/login" id="signInLink" hidden>Sign in</a>
         <a href="/auth/logout" id="signOutLink" hidden>Sign out</a>
       </nav>
@@ -121,22 +122,43 @@
     <div class="panel" id="sharePanel" hidden>
       <h3 id="shareTitle">Sharing</h3>
       <p class="hint">
-        Only the instance owner can change these rules. One row per person or pending invite
-        (plus optional public / all-logged-in rows). Systems and talkgroups blank = whole instance.
-        Give invites a short note (“Dan Discord”) so you can tell unused links apart; after claim the row shows their email and keeps the note.
+        Owners set who can listen. Access <strong>stacks</strong>: Public already includes signed-in users;
+        Logged-in is only for extras anonymous visitors must not see; Individuals add more for specific people.
+        Check an instance for the whole recorder, or expand to pick systems and talkgroups.
       </p>
-      <div id="shareGrants"></div>
-      <div class="row" style="margin-top:12px">
-        <button class="btn" type="button" id="addEmailBtn">Add email</button>
-        <button class="btn" type="button" id="addInviteBtn">Add invite link</button>
-        <button class="btn" type="button" id="addPublicBtn">Add public</button>
-        <button class="btn" type="button" id="addLoggedInBtn">Add all logged-in</button>
-        <button class="btn primary" type="button" id="saveGrantsBtn">Save sharing</button>
+
+      <section class="share-section">
+        <h4>Public</h4>
+        <p class="hint">Everyone (anonymous and signed-in).</p>
+        <div id="sharePublicTree" class="share-tree"></div>
+      </section>
+
+      <section class="share-section">
+        <h4>All logged-in users</h4>
+        <p class="hint">Extras for signed-in users only — do not re-check what is already Public.</p>
+        <div id="shareLoggedInTree" class="share-tree"></div>
+      </section>
+
+      <section class="share-section">
+        <h4>Individual access</h4>
+        <p class="hint">
+          Emails and pending invite links. Give invites a short note (“Dan Discord”). After claim, the
+          row becomes their email and keeps the note.
+        </p>
+        <div id="sharePeople"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" type="button" id="addEmailBtn">Add email</button>
+          <button class="btn" type="button" id="addInviteBtn">Add invite link</button>
+        </div>
+      </section>
+
+      <div class="row" style="margin-top:16px">
+        <button class="btn primary" type="button" id="saveSharingBtn">Save sharing</button>
       </div>
       <p class="err" id="shareErr" hidden></p>
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js?v=11" type="module"></script>
+  <script src="/admin.js?v=12" type="module"></script>
 </body>
 </html>

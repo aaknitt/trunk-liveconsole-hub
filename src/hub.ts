@@ -116,6 +116,19 @@ export class Hub {
     return filterCatalog(this.catalog, this.store.allGrants(), principal, this.patchesByRecorder());
   }
 
+  /**
+   * Unfiltered catalog sliced to the given recorder ids — for the Admin Sharing tree
+   * so owners see systems/TGs even when their own listen ACL is narrow.
+   */
+  catalogForRecorders(recorderIds: readonly string[]): Catalog {
+    const want = new Set(recorderIds);
+    return {
+      recorders: this.catalog.recorders.filter((r) => want.has(r.id)),
+      systems: this.catalog.systems.filter((s) => want.has(s.recorder)),
+      talkgroups: this.catalog.talkgroups.filter((t) => want.has(t.recorder)),
+    };
+  }
+
   /** Whether the principal may hear/see this talkgroup (incl. patch expand). */
   mayAccess(principal: Principal, recorder: string, system: string, talkgroup?: number): boolean {
     if (!this.aclEnabled) return true;

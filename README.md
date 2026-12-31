@@ -120,21 +120,19 @@ Each TRP instance the hub pulls has an **owner** (the user who added it when aut
 owner can change sharing for that instance — hub admins manage connections, not other people's
 share rules.
 
-**Audience tiers** (grants stack; effective access is the union). Admin Sharing is **one row per
-person or pending invite** (plus optional public / all-logged-in rows):
+**Audience tiers** (grants **stack as a union**). Admin **Sharing** is one page with three
+sections; each section edits a cascade tree of **instance → system → talkgroup** checkboxes:
 
-1. **Public** — anonymous visitors  
-2. **All logged-in users** — any authenticated hub user  
-3. **Email** — one address per row (no hub user directory); optional short note (“Dan Discord”).
-   Access applies when they sign in with that Google address.  
-4. **Invite link** — single-use URL for Discord/SMS when you don’t know their email yet. Give the
-   row a note so you can tell unused links apart; after claim the row becomes an email grant and
-   keeps the note. Scope is systems/talkgroups on that row (blank = whole instance). Unused links
-   expire after 7 days; owners can revoke pending ones. Use **Copy scope to new…** to clone an
-   allowlist onto more emails or invites.
+1. **Public** — everyone (anonymous **and** signed-in). Do not re-check the same items under
+   Logged-in.  
+2. **All logged-in users** — extras only signed-in users should see.  
+3. **Individual access** — emails and pending invite links (short note like “Dan Discord”).
+   Access applies when they sign in; invites are single-use (7 days), then become an email grant
+   and keep the note. **Copy scope to new…** clones a person’s tree onto more emails/invites.
 
-Each grant is an **allowlist** of systems and/or talkgroups (empty systems + empty talkgroups =
-the whole recorder). Default for a newly added instance: one **public** full-recorder grant.
+Effective access = Public ∪ Logged-in (if signed in) ∪ that person’s grants. Checking an instance
+alone shares the whole recorder; expand to narrow systems or talkgroups. Default for a newly added
+instance: one **public** full-recorder grant.
 
 Same ACL covers live audio, history, and replay. If allowed talkgroup A is patched to B, **B
 becomes available** under that grant. Upstream TRP still uses one hub credential per recorder;
@@ -149,8 +147,9 @@ stay in `.env` — not the database.
 
 ## Admin page
 
-**Admin** → add, edit, or remove Trunk Recorder Pro instances, and (as instance owner) edit sharing
-grants. Connection changes are written to SQLite; the hub reconnects without a restart.
+**Admin** → add, edit, or remove Trunk Recorder Pro instances. The **Sharing** section (nav link)
+edits Public / Logged-in / Individuals cascade trees for instances you own. Connection changes are
+written to SQLite; the hub reconnects without a restart.
 
 | Field | What to enter |
 |---|---|

@@ -10,15 +10,17 @@ const cancelBtn = document.getElementById("cancelBtn");
 const modeEl = document.getElementById("mode");
 const modeHint = document.getElementById("modeHint");
 const sharePanel = document.getElementById("sharePanel");
-const shareGrants = document.getElementById("shareGrants");
-const shareTitle = document.getElementById("shareTitle");
 const shareErr = document.getElementById("shareErr");
 const shareOk = document.getElementById("shareOk");
 
 let me = { auth: "off", user: null };
-let sharingFor = null;
-let draftAccess = [];
 let lastBridgeConfig = null;
+let shareCatalog = { recorders: [], systems: [], talkgroups: [] };
+let sharePublicTree = {};
+let shareLoggedInTree = {};
+/** @type {Array<{kind:'email'|'invite', email?:string, label:string, tree:object, token?:string, url?:string, expiresAt?:number, recorderId?:string}>} */
+let sharePeople = [];
+const shareExpanded = new Set();
 
 const MODE_HINTS = {
   pull:
@@ -75,6 +77,7 @@ async function load() {
     emptyEl.hidden = false;
     emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
     document.getElementById("formPanel").hidden = true;
+    sharePanel.hidden = true;
     hideBridgeConfig();
     return;
   }
@@ -84,6 +87,7 @@ async function load() {
     emptyEl.hidden = false;
     emptyEl.textContent = "Sign in to see your Trunk Recorder Pro instances.";
     document.getElementById("formPanel").hidden = true;
+    sharePanel.hidden = true;
     return;
   }
   const data = await r.json();
@@ -153,393 +157,628 @@ function render(recorders) {
         actions.append(dl);
       }
     }
-    if (canEditSharing(rec)) {
-      const share = document.createElement("button");
-      share.className = "btn";
-      share.type = "button";
-      share.textContent = "Sharing…";
-      share.onclick = () => openSharing(rec);
-      actions.append(share);
-    }
     li.append(meta, pill, actions);
     listEl.append(li);
   }
 }
 
-function parseScopeFields(systemsStr, talkgroupsStr) {
-  const systems = String(systemsStr || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const talkgroups = String(talkgroupsStr || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((pair) => {
-      const i = pair.lastIndexOf(":");
-      if (i < 0) throw new Error(`bad talkgroup "${pair}" (use system:number)`);
-      const system = pair.slice(0, i);
-      const talkgroup = Number(pair.slice(i + 1));
-      if (!system || !Number.isInteger(talkgroup)) throw new Error(`bad talkgroup "${pair}"`);
-      return { system, talkgroup };
-    });
-  return { systems, talkgroups };
+// ── cascade sharing ──────────────────────────────────────────────────────────
+
+function emptyTreeState() {
+  return { checked: false, whole: false, systems: {} };
 }
 
-function scopeSummary(systemsStr, talkgroupsStr) {
-  try {
-    const { systems, talkgroups } = parseScopeFields(systemsStr, talkgroupsStr);
-    if (!systems.length && !talkgroups.length) return "whole instance";
-    return [
-      ...systems.map((s) => `system:${s}`),
-      ...talkgroups.map((t) => `${t.system}:${t.talkgroup}`),
-    ].join(", ");
-  } catch {
-    return "(invalid scope)";
+function cloneTree(tree) {
+  return JSON.parse(JSON.stringify(tree));
+}
+
+function scopeToTreeState(scope, recorderId) {
+  if (!scope) return emptyTreeState();
+  const systems = shareCatalog.systems.filter((s) => s.recorder === recorderId).map((s) => s.shortName);
+  const tgs = shareCatalog.talkgroups
+    .filter((t) => t.recorder === recorderId)
+    .map((t) => ({ system: t.system, talkgroup: t.talkgroup }));
+  if (!scope.systems?.length && !scope.talkgroups?.length) {
+    return { checked: true, whole: true, systems: {} };
+  }
+  const sysMap = {};
+  for (const s of scope.systems || []) sysMap[s] = "all";
+  const bySys = new Map();
+  for (const t of scope.talkgroups || []) {
+    const list = bySys.get(t.system) || [];
+    list.push(t.talkgroup);
+    bySys.set(t.system, list);
+  }
+  for (const [sys, nums] of bySys) {
+    if (sysMap[sys] === "all") continue;
+    const known = tgs.filter((t) => t.system === sys).map((t) => t.talkgroup);
+    const uniq = [...new Set(nums)].sort((a, b) => a - b);
+    if (known.length && uniq.length >= known.length && known.every((n) => uniq.includes(n))) {
+      sysMap[sys] = "all";
+    } else {
+      sysMap[sys] = uniq;
+    }
+  }
+  void systems;
+  return { checked: true, whole: false, systems: sysMap };
+}
+
+function scopesToTree(scopes) {
+  const tree = {};
+  for (const rec of shareCatalog.recorders) {
+    tree[rec.id] = scopeToTreeState(scopes?.[rec.id], rec.id);
+  }
+  return tree;
+}
+
+function treeToScopes(tree) {
+  const out = {};
+  for (const [recorderId, state] of Object.entries(tree || {})) {
+    if (!state?.checked) continue;
+    if (state.whole) {
+      out[recorderId] = { systems: [], talkgroups: [] };
+      continue;
+    }
+    const systems = [];
+    const talkgroups = [];
+    for (const [sys, sel] of Object.entries(state.systems || {})) {
+      if (sel === "all") systems.push(sys);
+      else if (Array.isArray(sel)) {
+        for (const talkgroup of sel) talkgroups.push({ system: sys, talkgroup });
+      }
+    }
+    if (!systems.length && !talkgroups.length) {
+      out[recorderId] = { systems: [], talkgroups: [] };
+    } else {
+      out[recorderId] = { systems, talkgroups };
+    }
+  }
+  return out;
+}
+
+function catalogSystems(recorderId) {
+  return shareCatalog.systems.filter((s) => s.recorder === recorderId);
+}
+
+function catalogTgs(recorderId, system) {
+  return shareCatalog.talkgroups.filter((t) => t.recorder === recorderId && t.system === system);
+}
+
+function expandWholeToSystems(state, recorderId) {
+  if (!state.whole) return;
+  state.whole = false;
+  state.systems = {};
+  for (const s of catalogSystems(recorderId)) state.systems[s.shortName] = "all";
+}
+
+function toggleInstance(tree, recorderId, checked) {
+  if (checked) tree[recorderId] = { checked: true, whole: true, systems: {} };
+  else tree[recorderId] = emptyTreeState();
+}
+
+function toggleSystem(tree, recorderId, sys, checked) {
+  const state = tree[recorderId] || emptyTreeState();
+  tree[recorderId] = state;
+  if (!state.checked) state.checked = true;
+  expandWholeToSystems(state, recorderId);
+  if (checked) state.systems[sys] = "all";
+  else delete state.systems[sys];
+  if (!Object.keys(state.systems).length) {
+    state.whole = true;
   }
 }
 
-function emptyScope() {
-  return { systems: "", talkgroups: "" };
+function toggleTalkgroup(tree, recorderId, sys, tg, checked) {
+  const state = tree[recorderId] || emptyTreeState();
+  tree[recorderId] = state;
+  if (!state.checked) state.checked = true;
+  expandWholeToSystems(state, recorderId);
+  let sel = state.systems[sys];
+  const known = catalogTgs(recorderId, sys).map((t) => t.talkgroup);
+  if (sel === "all" || sel === undefined) {
+    sel = known.slice();
+  } else {
+    sel = [...sel];
+  }
+  if (checked) {
+    if (!sel.includes(tg)) sel.push(tg);
+  } else {
+    sel = sel.filter((n) => n !== tg);
+  }
+  sel.sort((a, b) => a - b);
+  if (known.length && sel.length >= known.length && known.every((n) => sel.includes(n))) {
+    state.systems[sys] = "all";
+  } else if (sel.length === 0) {
+    delete state.systems[sys];
+  } else {
+    state.systems[sys] = sel;
+  }
+  if (!Object.keys(state.systems).length) state.whole = true;
 }
 
-async function openSharing(rec) {
-  sharingFor = rec;
-  sharePanel.hidden = false;
-  shareTitle.textContent = `Sharing — ${rec.label}`;
-  showShareErr("");
-  showShareOk("");
-  const [gr, ir] = await Promise.all([
-    fetch(`/api/recorders/${encodeURIComponent(rec.id)}/grants`, { credentials: "same-origin" }),
-    me.auth === "oidc"
-      ? fetch(`/api/recorders/${encodeURIComponent(rec.id)}/invites`, { credentials: "same-origin" })
-      : Promise.resolve(null),
-  ]);
-  const gdata = await gr.json();
-  if (!gr.ok) {
-    showShareErr(gdata.error || gr.statusText);
+function instanceCheckState(state, recorderId) {
+  if (!state?.checked) return { checked: false, indeterminate: false };
+  if (state.whole) return { checked: true, indeterminate: false };
+  const systems = catalogSystems(recorderId);
+  if (!systems.length) return { checked: true, indeterminate: false };
+  let full = 0;
+  let partial = 0;
+  for (const s of systems) {
+    const sel = state.systems[s.shortName];
+    if (sel === "all") full++;
+    else if (Array.isArray(sel) && sel.length) partial++;
+  }
+  if (full === systems.length) return { checked: true, indeterminate: false };
+  if (full || partial) return { checked: false, indeterminate: true };
+  return { checked: true, indeterminate: false }; // whole-ish empty catalog children
+}
+
+function systemCheckState(state, recorderId, sys) {
+  if (!state?.checked) return { checked: false, indeterminate: false };
+  if (state.whole) return { checked: true, indeterminate: false };
+  const sel = state.systems[sys];
+  if (sel === "all") return { checked: true, indeterminate: false };
+  if (Array.isArray(sel) && sel.length) {
+    const known = catalogTgs(recorderId, sys);
+    if (known.length && sel.length < known.length) return { checked: false, indeterminate: true };
+    return { checked: true, indeterminate: false };
+  }
+  return { checked: false, indeterminate: false };
+}
+
+function tgChecked(state, sys, tg) {
+  if (!state?.checked) return false;
+  if (state.whole) return true;
+  const sel = state.systems[sys];
+  if (sel === "all") return true;
+  return Array.isArray(sel) && sel.includes(tg);
+}
+
+function expandKey(...parts) {
+  return parts.join("|");
+}
+
+function renderCascadeTree(container, tree, onChange) {
+  container.innerHTML = "";
+  if (!shareCatalog.recorders.length) {
+    container.innerHTML = `<p class="share-muted">No instances you can share yet.</p>`;
     return;
   }
-  draftAccess = [];
-  for (const g of gdata.grants || []) {
-    if (g.audience === "public" || g.audience === "logged_in") {
-      draftAccess.push({
-        kind: g.audience,
-        id: g.id,
-        systems: (g.systems || []).join(", "),
-        talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
-      });
-    } else if (g.audience === "users") {
-      const email = (g.emails && g.emails[0]) || "";
-      if (!email) continue;
-      draftAccess.push({
-        kind: "email",
-        id: g.id,
-        email,
-        label: g.label || "",
-        systems: (g.systems || []).join(", "),
-        talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
-      });
+  for (const rec of shareCatalog.recorders) {
+    const state = tree[rec.id] || emptyTreeState();
+    const recKey = expandKey("rec", rec.id);
+    const recOpen = shareExpanded.has(recKey);
+    const systems = catalogSystems(rec.id);
+    const inst = instanceCheckState(state, rec.id);
+
+    const recNode = document.createElement("div");
+    recNode.className = "share-node";
+    const row = document.createElement("div");
+    row.className = "share-node-row";
+    const tog = document.createElement("button");
+    tog.type = "button";
+    tog.className = "share-toggle";
+    tog.textContent = systems.length ? (recOpen ? "▾" : "▸") : "";
+    tog.disabled = !systems.length;
+    tog.onclick = () => {
+      if (shareExpanded.has(recKey)) shareExpanded.delete(recKey);
+      else shareExpanded.add(recKey);
+      onChange();
+    };
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = inst.checked;
+    cb.indeterminate = inst.indeterminate;
+    cb.onchange = () => {
+      toggleInstance(tree, rec.id, cb.checked);
+      onChange();
+    };
+    lab.append(cb, document.createTextNode(` ${rec.label || rec.id}`));
+    if (!rec.connected) {
+      const muted = document.createElement("span");
+      muted.className = "share-muted";
+      muted.textContent = " · not connected";
+      lab.append(muted);
     }
-  }
-  if (ir) {
-    const idata = await ir.json();
-    if (ir.ok) {
-      for (const inv of idata.invites || []) {
-        if (!inv.pending) continue;
-        draftAccess.push({
-          kind: "invite",
-          token: inv.token,
-          label: inv.label || "",
-          url: inv.url,
-          expiresAt: inv.expiresAt,
-          systems: (inv.systems || []).join(", "),
-          talkgroups: (inv.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
-        });
+    row.append(tog, lab);
+    recNode.append(row);
+
+    if (recOpen && systems.length) {
+      const kids = document.createElement("div");
+      kids.className = "share-children";
+      for (const sys of systems) {
+        const sysKey = expandKey("sys", rec.id, sys.shortName);
+        const sysOpen = shareExpanded.has(sysKey);
+        const tgs = catalogTgs(rec.id, sys.shortName);
+        const sState = systemCheckState(state, rec.id, sys.shortName);
+        const sysNode = document.createElement("div");
+        sysNode.className = "share-node";
+        const sRow = document.createElement("div");
+        sRow.className = "share-node-row";
+        const sTog = document.createElement("button");
+        sTog.type = "button";
+        sTog.className = "share-toggle";
+        sTog.textContent = tgs.length ? (sysOpen ? "▾" : "▸") : "";
+        sTog.disabled = !tgs.length;
+        sTog.onclick = () => {
+          if (shareExpanded.has(sysKey)) shareExpanded.delete(sysKey);
+          else shareExpanded.add(sysKey);
+          onChange();
+        };
+        const sLab = document.createElement("label");
+        const sCb = document.createElement("input");
+        sCb.type = "checkbox";
+        sCb.checked = sState.checked;
+        sCb.indeterminate = sState.indeterminate;
+        sCb.onchange = () => {
+          toggleSystem(tree, rec.id, sys.shortName, sCb.checked);
+          onChange();
+        };
+        const sysTitle = sys.name ? `${sys.shortName} — ${sys.name}` : sys.shortName;
+        sLab.append(sCb, document.createTextNode(` ${sysTitle}`));
+        sRow.append(sTog, sLab);
+        sysNode.append(sRow);
+
+        if (sysOpen && tgs.length) {
+          const tgKids = document.createElement("div");
+          tgKids.className = "share-children";
+          for (const tg of tgs) {
+            const tgRow = document.createElement("div");
+            tgRow.className = "share-node-row";
+            const spacer = document.createElement("span");
+            spacer.className = "share-toggle";
+            spacer.textContent = "";
+            const tLab = document.createElement("label");
+            const tCb = document.createElement("input");
+            tCb.type = "checkbox";
+            tCb.checked = tgChecked(state, sys.shortName, tg.talkgroup);
+            tCb.onchange = () => {
+              toggleTalkgroup(tree, rec.id, sys.shortName, tg.talkgroup, tCb.checked);
+              onChange();
+            };
+            const tag = tg.alphaTag || tg.description || "";
+            const title = tag ? `${tg.talkgroup} — ${tag}` : String(tg.talkgroup);
+            tLab.append(tCb, document.createTextNode(` ${title}`));
+            tgRow.append(spacer, tLab);
+            tgKids.append(tgRow);
+          }
+          sysNode.append(tgKids);
+        }
+        kids.append(sysNode);
       }
+      recNode.append(kids);
     }
+    container.append(recNode);
   }
-  if (!draftAccess.length) {
-    draftAccess.push({ kind: "public", id: "", ...emptyScope() });
-  }
-  renderAccessEditor();
 }
 
-function renderAccessEditor() {
-  shareGrants.innerHTML = "";
-  draftAccess.forEach((row, i) => {
+function renderSharingUi() {
+  renderCascadeTree(document.getElementById("sharePublicTree"), sharePublicTree, renderSharingUi);
+  renderCascadeTree(document.getElementById("shareLoggedInTree"), shareLoggedInTree, renderSharingUi);
+  renderPeople();
+}
+
+function renderPeople() {
+  const root = document.getElementById("sharePeople");
+  root.innerHTML = "";
+  if (!sharePeople.length) {
+    root.innerHTML = `<p class="share-muted">No individual people yet.</p>`;
+    return;
+  }
+  sharePeople.forEach((person, index) => {
     const box = document.createElement("div");
-    box.className = "callout";
-    box.style.marginBottom = "10px";
-    const kindLabel =
-      row.kind === "public"
-        ? "Public"
-        : row.kind === "logged_in"
-          ? "All logged-in users"
-          : row.kind === "email"
-            ? "Email"
-            : "Invite link (pending)";
-    let identityHtml = "";
-    if (row.kind === "email") {
-      identityHtml = `
+    box.className = "share-person";
+    const head = document.createElement("div");
+    head.className = "share-person-head";
+
+    if (person.kind === "email") {
+      head.innerHTML = `
         <label class="field">Email
-          <input data-field="email" data-i="${i}" value="${escapeHtml(row.email)}" placeholder="friend@example.com" autocomplete="off" />
+          <input data-p="email" data-i="${index}" value="${escapeHtml(person.email || "")}" placeholder="friend@example.com" autocomplete="off" />
         </label>
-        <label class="field">Note (optional)
-          <input data-field="label" data-i="${i}" value="${escapeHtml(row.label)}" placeholder="Dan Discord" autocomplete="off" />
+        <label class="field">Note
+          <input data-p="label" data-i="${index}" value="${escapeHtml(person.label || "")}" placeholder="Dan Discord" autocomplete="off" />
         </label>`;
-    } else if (row.kind === "invite") {
-      identityHtml = `
+    } else {
+      head.innerHTML = `
         <label class="field">Note (who is this for?)
-          <input data-field="label" data-i="${i}" value="${escapeHtml(row.label)}" placeholder="Dan Discord" autocomplete="off" />
-        </label>
-        <p class="hint">Shown on this row until they claim; then the email appears and keeps this note.</p>`;
-      if (row.url) {
-        identityHtml += `
-          <label class="field">Link
-            <input readonly value="${escapeHtml(row.url)}" style="font-family:monospace;font-size:0.85rem" />
-          </label>
-          <p class="hint">Expires ${escapeHtml(new Date(row.expiresAt).toLocaleString())} · ${escapeHtml(scopeSummary(row.systems, row.talkgroups))}</p>
-          <div class="row" style="margin-bottom:8px">
-            <button class="btn" type="button" data-copy-inv="${escapeHtml(row.url)}">Copy link</button>
-            <button class="btn danger" type="button" data-revoke-inv="${escapeHtml(row.token)}">Revoke</button>
-          </div>`;
-      } else {
-        identityHtml += `
-          <div class="row" style="margin-bottom:8px">
-            <button class="btn primary" type="button" data-create-inv="${i}">Create link</button>
-          </div>`;
+          <input data-p="label" data-i="${index}" value="${escapeHtml(person.label || "")}" placeholder="Dan Discord" autocomplete="off" />
+        </label>`;
+      if (person.url) {
+        const link = document.createElement("label");
+        link.className = "field";
+        link.style.flexBasis = "100%";
+        link.innerHTML = `Invite link
+          <input readonly value="${escapeHtml(person.url)}" style="font-family:monospace;font-size:0.85rem" />`;
+        head.append(link);
+        const meta = document.createElement("p");
+        meta.className = "hint";
+        meta.style.flexBasis = "100%";
+        meta.textContent = person.expiresAt
+          ? `Expires ${new Date(person.expiresAt).toLocaleString()} · single-use`
+          : "Pending invite";
+        head.append(meta);
       }
     }
-    box.innerHTML = `
-      <strong style="display:block;margin-bottom:8px">${escapeHtml(kindLabel)}</strong>
-      ${identityHtml}
-      <label class="field">Systems (comma-separated; blank with talkgroups = whole instance)
-        <input data-field="systems" data-i="${i}" value="${escapeHtml(row.systems)}" />
-      </label>
-      <label class="field">Talkgroups (system:number)
-        <input data-field="talkgroups" data-i="${i}" value="${escapeHtml(row.talkgroups)}" />
-      </label>
-      <div class="row">
-        <button class="btn" type="button" data-copy-scope="${i}">Copy scope to new…</button>
-        <button class="btn danger" type="button" data-remove="${i}">Remove</button>
-      </div>
-    `;
-    shareGrants.append(box);
-  });
 
-  shareGrants.querySelectorAll("input[data-field]").forEach((el) => {
-    el.oninput = () => {
-      draftAccess[Number(el.dataset.i)][el.dataset.field] = el.value;
-    };
-  });
-  shareGrants.querySelectorAll("button[data-remove]").forEach((el) => {
-    el.onclick = () => {
-      draftAccess.splice(Number(el.dataset.remove), 1);
-      renderAccessEditor();
-    };
-  });
-  shareGrants.querySelectorAll("button[data-copy-scope]").forEach((el) => {
-    el.onclick = () => copyScopeToNew(Number(el.dataset.copyScope));
-  });
-  shareGrants.querySelectorAll("button[data-create-inv]").forEach((el) => {
-    el.onclick = () => createInviteRow(Number(el.dataset.createInv));
-  });
-  shareGrants.querySelectorAll("button[data-copy-inv]").forEach((el) => {
-    el.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(el.dataset.copyInv);
-        showShareOk("Invite link copied.");
-      } catch {
-        showShareErr("Could not copy — select the URL and copy manually.");
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.flexBasis = "100%";
+    if (person.kind === "invite" && !person.token) {
+      const createBtn = document.createElement("button");
+      createBtn.className = "btn primary";
+      createBtn.type = "button";
+      createBtn.textContent = "Create link(s)";
+      createBtn.onclick = () => createInviteFromPerson(index);
+      actions.append(createBtn);
+    }
+    if (person.kind === "invite" && person.token) {
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "btn";
+      copyBtn.type = "button";
+      copyBtn.textContent = "Copy link";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(person.url);
+          showShareOk("Invite link copied.");
+        } catch {
+          showShareErr("Could not copy — select the URL and copy manually.");
+        }
+      };
+      const revBtn = document.createElement("button");
+      revBtn.className = "btn danger";
+      revBtn.type = "button";
+      revBtn.textContent = "Revoke";
+      revBtn.onclick = () => revokeInvite(person.token, person.recorderId);
+      actions.append(copyBtn, revBtn);
+    }
+    const copyScopeBtn = document.createElement("button");
+    copyScopeBtn.className = "btn";
+    copyScopeBtn.type = "button";
+    copyScopeBtn.textContent = "Copy scope to new…";
+    copyScopeBtn.onclick = () => copyPersonScope(index);
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "btn danger";
+    removeBtn.type = "button";
+    removeBtn.textContent = "Remove";
+    removeBtn.onclick = () => {
+      if (person.kind === "invite" && person.token) {
+        revokeInvite(person.token, person.recorderId);
+        return;
       }
+      sharePeople.splice(index, 1);
+      renderSharingUi();
     };
-  });
-  shareGrants.querySelectorAll("button[data-revoke-inv]").forEach((el) => {
-    el.onclick = () => revokeInviteToken(el.dataset.revokeInv);
+    actions.append(copyScopeBtn, removeBtn);
+    head.append(actions);
+    box.append(head);
+
+    const treeHost = document.createElement("div");
+    treeHost.className = "share-tree";
+    box.append(treeHost);
+    root.append(box);
+
+    head.querySelectorAll("input[data-p]").forEach((el) => {
+      el.oninput = () => {
+        sharePeople[Number(el.dataset.i)][el.dataset.p] = el.value;
+      };
+    });
+
+    renderCascadeTree(treeHost, person.tree, renderSharingUi);
   });
 }
 
-function copyScopeToNew(i) {
-  const src = draftAccess[i];
+function copyPersonScope(index) {
+  const src = sharePeople[index];
   const which = prompt('Copy scope to: type "email" or "invite"', "email");
   if (!which) return;
   const w = which.trim().toLowerCase();
   if (w === "email") {
     const emails = prompt("Email(s), comma-separated", "");
     if (emails == null) return;
-    const list = emails
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!list.length) return;
-    for (const email of list) {
-      draftAccess.push({
-        kind: "email",
-        id: "",
-        email,
-        label: "",
-        systems: src.systems,
-        talkgroups: src.talkgroups,
-      });
+    for (const email of emails.split(",").map((s) => s.trim()).filter(Boolean)) {
+      sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(src.tree) });
     }
   } else if (w === "invite") {
-    const labels = prompt("Notes for each invite, comma-separated (one per link)", "Friend");
+    const labels = prompt("Notes for each invite, comma-separated", src.label || "Friend");
     if (labels == null) return;
-    const list = labels
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const list = labels.split(",").map((s) => s.trim()).filter(Boolean);
     if (!list.length) list.push("");
     for (const label of list) {
-      draftAccess.push({
-        kind: "invite",
-        label,
-        systems: src.systems,
-        talkgroups: src.talkgroups,
-      });
+      sharePeople.push({ kind: "invite", label, tree: cloneTree(src.tree) });
     }
   } else {
-    showShareErr("Enter email or invite");
+    showShareErr('Enter "email" or "invite"');
     return;
   }
-  renderAccessEditor();
+  renderSharingUi();
 }
 
-async function createInviteRow(i) {
-  if (!sharingFor) return;
+async function createInviteFromPerson(index) {
   showShareErr("");
-  const row = draftAccess[i];
+  const person = sharePeople[index];
+  if (!person.label.trim()) {
+    showShareErr("Add a short note so you know who this invite is for");
+    return;
+  }
+  const scopes = treeToScopes(person.tree);
+  const recorderIds = Object.keys(scopes);
+  if (!recorderIds.length) {
+    showShareErr("Select at least one instance / system / talkgroup for the invite");
+    return;
+  }
   try {
-    if (!row.label.trim()) {
-      throw new Error("Add a short note so you know who this invite is for");
+    const created = [];
+    for (const recorderId of recorderIds) {
+      const scope = scopes[recorderId];
+      const r = await fetch(`/api/recorders/${encodeURIComponent(recorderId)}/invites`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: person.label.trim(), ...scope }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || r.statusText);
+      created.push(data.invite);
     }
-    const scope = parseScopeFields(row.systems, row.talkgroups);
-    const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/invites`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ label: row.label.trim(), ...scope }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || r.statusText);
-    draftAccess[i] = {
-      kind: "invite",
-      token: data.invite.token,
-      label: data.invite.label || row.label,
-      url: data.invite.url,
-      expiresAt: data.invite.expiresAt,
-      systems: row.systems,
-      talkgroups: row.talkgroups,
-    };
-    showShareOk(`Invite ready for “${data.invite.label || "link"}” — single-use · ${data.invite.scope}`);
-    renderAccessEditor();
+    // Replace draft with one pending row per created invite (each is per-recorder).
+    sharePeople.splice(index, 1);
+    for (const inv of created) {
+      sharePeople.push({
+        kind: "invite",
+        label: inv.label || person.label,
+        token: inv.token,
+        url: inv.url,
+        expiresAt: inv.expiresAt,
+        recorderId: inv.recorderId,
+        tree: scopesToTree({ [inv.recorderId]: { systems: inv.systems, talkgroups: inv.talkgroups } }),
+      });
+    }
+    showShareOk(
+      created.length === 1
+        ? `Invite ready for “${created[0].label || "link"}” — single-use · ${created[0].scope}`
+        : `Created ${created.length} invite links (one per instance).`,
+    );
+    renderSharingUi();
   } catch (err) {
     showShareErr(err.message || String(err));
   }
 }
 
-async function revokeInviteToken(token) {
-  if (!sharingFor) return;
+async function revokeInvite(token, recorderId) {
   showShareErr("");
   try {
     const r = await fetch(
-      `/api/recorders/${encodeURIComponent(sharingFor.id)}/invites/${encodeURIComponent(token)}`,
+      `/api/recorders/${encodeURIComponent(recorderId)}/invites/${encodeURIComponent(token)}`,
       { method: "DELETE", credentials: "same-origin" },
     );
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
-    draftAccess = draftAccess.filter((row) => !(row.kind === "invite" && row.token === token));
+    sharePeople = sharePeople.filter((p) => !(p.kind === "invite" && p.token === token));
     showShareOk("Invite revoked.");
-    renderAccessEditor();
+    renderSharingUi();
   } catch (err) {
     showShareErr(err.message || String(err));
   }
+}
+
+async function loadSharing() {
+  const [cr, sr] = await Promise.all([
+    fetch("/api/admin/catalog", { credentials: "same-origin" }),
+    fetch("/api/sharing", { credentials: "same-origin" }),
+  ]);
+  if (cr.status === 401 || sr.status === 401) {
+    sharePanel.hidden = true;
+    return;
+  }
+  const catalog = await cr.json();
+  const sharing = await sr.json();
+  if (!cr.ok) throw new Error(catalog.error || cr.statusText);
+  if (!sr.ok) throw new Error(sharing.error || sr.statusText);
+
+  shareCatalog = {
+    recorders: (catalog.recorders || []).map((r) => ({
+      id: r.id,
+      label: r.label || r.id,
+      connected: !!r.connected,
+    })),
+    systems: catalog.systems || [],
+    talkgroups: catalog.talkgroups || [],
+  };
+
+  // Prefer labels from sharing.recorders when catalog label missing.
+  for (const r of sharing.recorders || []) {
+    const hit = shareCatalog.recorders.find((x) => x.id === r.id);
+    if (hit && r.label) hit.label = r.label;
+    if (!hit) {
+      shareCatalog.recorders.push({ id: r.id, label: r.label || r.id, connected: false });
+    }
+  }
+  shareCatalog.recorders.sort((a, b) => (a.label || a.id).localeCompare(b.label || b.id));
+
+  sharePublicTree = scopesToTree(sharing.public || {});
+  shareLoggedInTree = scopesToTree(sharing.loggedIn || {});
+  sharePeople = (sharing.people || []).map((p) => ({
+    kind: "email",
+    email: p.email,
+    label: p.label || "",
+    tree: scopesToTree(p.scopes || {}),
+  }));
+  for (const inv of sharing.invites || []) {
+    if (!inv.pending) continue;
+    sharePeople.push({
+      kind: "invite",
+      label: inv.label || "",
+      token: inv.token,
+      url: inv.url,
+      expiresAt: inv.expiresAt,
+      recorderId: inv.recorderId,
+      tree: scopesToTree({
+        [inv.recorderId]: { systems: inv.systems || [], talkgroups: inv.talkgroups || [] },
+      }),
+    });
+  }
+
+  sharePanel.hidden = shareCatalog.recorders.length === 0;
+  document.getElementById("shareNavLink").hidden = sharePanel.hidden;
+  renderSharingUi();
 }
 
 document.getElementById("addEmailBtn").onclick = () => {
   const emails = prompt("Email(s) to add, comma-separated", "");
   if (emails == null) return;
-  const list = emails
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const scope = draftAccess[0]
-    ? { systems: draftAccess[0].systems, talkgroups: draftAccess[0].talkgroups }
-    : emptyScope();
+  const list = emails.split(",").map((s) => s.trim()).filter(Boolean);
+  const base = cloneTree(sharePublicTree);
+  // Start individuals unchecked unless copying — use empty trees.
+  const empty = scopesToTree({});
   for (const email of list) {
-    draftAccess.push({ kind: "email", id: "", email, label: "", ...scope });
+    sharePeople.push({ kind: "email", email, label: "", tree: cloneTree(empty) });
   }
-  if (list.length) renderAccessEditor();
+  void base;
+  if (list.length) renderSharingUi();
 };
 
 document.getElementById("addInviteBtn").onclick = () => {
   const labels = prompt("Notes for each invite, comma-separated", "");
   if (labels == null) return;
-  const list = labels
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const list = labels.split(",").map((s) => s.trim()).filter(Boolean);
   if (!list.length) list.push("");
-  const scope = draftAccess[0]
-    ? { systems: draftAccess[0].systems, talkgroups: draftAccess[0].talkgroups }
-    : emptyScope();
+  const empty = scopesToTree({});
   for (const label of list) {
-    draftAccess.push({ kind: "invite", label, ...scope });
+    sharePeople.push({ kind: "invite", label, tree: cloneTree(empty) });
   }
-  renderAccessEditor();
+  renderSharingUi();
 };
 
-document.getElementById("addPublicBtn").onclick = () => {
-  draftAccess.push({ kind: "public", id: "", ...emptyScope() });
-  renderAccessEditor();
-};
-
-document.getElementById("addLoggedInBtn").onclick = () => {
-  draftAccess.push({ kind: "logged_in", id: "", ...emptyScope() });
-  renderAccessEditor();
-};
-
-document.getElementById("saveGrantsBtn").onclick = async () => {
-  if (!sharingFor) return;
+document.getElementById("saveSharingBtn").onclick = async () => {
   showShareErr("");
   try {
-    const grants = [];
-    for (const row of draftAccess) {
-      if (row.kind === "invite") continue;
-      const { systems, talkgroups } = parseScopeFields(row.systems, row.talkgroups);
-      if (row.kind === "public" || row.kind === "logged_in") {
-        grants.push({
-          ...(row.id ? { id: row.id } : {}),
-          audience: row.kind,
-          systems,
-          talkgroups,
-          emails: [],
-          label: "",
-        });
-      } else if (row.kind === "email") {
-        const email = row.email.trim().toLowerCase();
-        if (!email) throw new Error("each email row needs an address");
-        grants.push({
-          ...(row.id ? { id: row.id } : {}),
-          audience: "users",
-          systems,
-          talkgroups,
-          emails: [email],
-          label: (row.label || "").trim(),
-        });
-      }
+    const people = [];
+    for (const p of sharePeople) {
+      if (p.kind !== "email") continue;
+      const email = (p.email || "").trim().toLowerCase();
+      if (!email) throw new Error("each email person needs an address");
+      people.push({
+        email,
+        label: (p.label || "").trim(),
+        scopes: treeToScopes(p.tree),
+      });
     }
-    const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/grants`, {
+    const r = await fetch("/api/sharing", {
       method: "PUT",
-      headers: { "content-type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({ grants }),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        public: treeToScopes(sharePublicTree),
+        loggedIn: treeToScopes(shareLoggedInTree),
+        people,
+      }),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     showShareOk("Sharing saved.");
-    await openSharing(sharingFor);
+    await loadSharing();
   } catch (err) {
     showShareErr(err.message || String(err));
   }
@@ -666,6 +905,7 @@ form.onsubmit = async (e) => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     await load();
+    await loadSharing().catch(() => {});
     if (data.bridge?.config) {
       showBridgeConfig(data.bridge.config, label);
       showOk(
@@ -696,11 +936,8 @@ async function remove(id) {
   }
   showOk("Removed.");
   hideBridgeConfig();
-  if (sharingFor?.id === id) {
-    sharePanel.hidden = true;
-    sharingFor = null;
-  }
   await load();
+  await loadSharing().catch(() => {});
 }
 
 function escapeHtml(s) {
@@ -712,6 +949,8 @@ function escapeHtml(s) {
 }
 
 syncModeFields();
+document.getElementById("shareNavLink").hidden = true;
 await loadMe();
 await load();
+await loadSharing().catch((err) => showShareErr(err.message || String(err)));
 setInterval(() => load().catch(() => {}), 5000);

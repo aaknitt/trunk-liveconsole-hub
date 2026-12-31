@@ -379,6 +379,7 @@ export class HubStore {
   }
 
   setGrants(recorderId: string, grants: ShareGrant[]): void {
+    // Empty list is allowed (no public access). New recorders still get a default via ensureDefaultGrant.
     const tx = this.db.transaction(() => {
       this.db.prepare(`DELETE FROM grants WHERE recorder_id = ?`).run(recorderId);
       for (const g of grants) {
@@ -393,12 +394,6 @@ export class HubStore {
           label: g.label?.trim() || "",
         });
       }
-      const n = (
-        this.db.prepare(`SELECT COUNT(*) AS n FROM grants WHERE recorder_id = ?`).get(recorderId) as {
-          n: number;
-        }
-      ).n;
-      if (n === 0) this.insertGrant(defaultPublicGrant(recorderId));
     });
     tx();
   }
