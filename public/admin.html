@@ -121,37 +121,19 @@
     <div class="panel" id="sharePanel" hidden>
       <h3 id="shareTitle">Sharing</h3>
       <p class="hint">
-        Only the instance owner can change these rules. Grants stack: public, all logged-in users,
-        and certain emails (type addresses — no hub user directory). Empty systems and talkgroups
-        means the whole Trunk Recorder Pro instance.
+        Only the instance owner can change these rules. Each grant’s <strong>Audience</strong> is who gets
+        the systems/talkgroups below (blank = whole instance): public, all logged-in users, certain emails,
+        or a single-use invite link (Discord/SMS when you don’t know their Google email).
       </p>
       <div id="shareGrants"></div>
       <div class="row" style="margin-top:12px">
         <button class="btn" type="button" id="addGrantBtn">Add grant</button>
         <button class="btn primary" type="button" id="saveGrantsBtn">Save sharing</button>
       </div>
-      <hr style="border:none;border-top:1px solid #333;margin:16px 0" />
-      <h3 style="margin-top:0">Invite link</h3>
-      <p class="hint">
-        Single-use link for Discord/SMS when you don’t know their Google email.
-        They sign in, the link is burned, and they get full access to this instance. Expires in 7 days if unused.
-      </p>
-      <div class="row" style="margin-bottom:8px">
-        <button class="btn primary" type="button" id="createInviteBtn">Create invite link</button>
-      </div>
-      <div id="inviteCreated" class="callout" hidden style="margin-bottom:10px">
-        <p class="hint" style="margin-top:0">Copy this link now — single-use · expires in 7 days.</p>
-        <input id="inviteUrlOut" readonly style="width:100%;font-family:monospace;font-size:0.85rem" />
-        <div class="row" style="margin-top:8px">
-          <button class="btn" type="button" id="inviteCopyBtn">Copy link</button>
-        </div>
-      </div>
-      <ul class="list" id="inviteList"></ul>
-      <p class="empty" id="inviteEmpty" hidden>No invites yet.</p>
       <p class="err" id="shareErr" hidden></p>
       <p class="ok-msg" id="shareOk" hidden></p>
     </div>
   </div>
-  <script src="/admin.js?v=8" type="module"></script>
+  <script src="/admin.js?v=9" type="module"></script>
 </body>
 </html>

@@ -166,13 +166,34 @@ function render(recorders) {
   }
 }
 
+let cachedInvites = [];
+
+function parseGrantScope(g) {
+  const systems = g.systems
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const talkgroups = g.talkgroups
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((pair) => {
+      const i = pair.lastIndexOf(":");
+      if (i < 0) throw new Error(`bad talkgroup "${pair}" (use system:number)`);
+      const system = pair.slice(0, i);
+      const talkgroup = Number(pair.slice(i + 1));
+      if (!system || !Number.isInteger(talkgroup)) throw new Error(`bad talkgroup "${pair}"`);
+      return { system, talkgroup };
+    });
+  return { systems, talkgroups };
+}
+
 async function openSharing(rec) {
   sharingFor = rec;
   sharePanel.hidden = false;
   shareTitle.textContent = `Sharing — ${rec.label}`;
   showShareErr("");
   showShareOk("");
-  document.getElementById("inviteCreated").hidden = true;
   const r = await fetch(`/api/recorders/${encodeURIComponent(rec.id)}/grants`, { credentials: "same-origin" });
   const data = await r.json();
   if (!r.ok) {
@@ -185,61 +206,25 @@ async function openSharing(rec) {
     systems: (g.systems || []).join(", "),
     talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
     emails: (g.emails || []).join(", "),
+    lastInviteUrl: "",
   }));
   if (!draftGrants.length) {
-    draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "" });
+    draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "", lastInviteUrl: "" });
   }
-  renderGrantEditor();
   await loadInvites();
+  renderGrantEditor();
 }
 
 async function loadInvites() {
-  const listElInv = document.getElementById("inviteList");
-  const emptyInv = document.getElementById("inviteEmpty");
-  listElInv.innerHTML = "";
-  if (!sharingFor || me.auth !== "oidc") {
-    emptyInv.hidden = true;
-    return;
-  }
+  cachedInvites = [];
+  if (!sharingFor || me.auth !== "oidc") return;
   try {
     const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/invites`, {
       credentials: "same-origin",
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
-    const invites = data.invites || [];
-    emptyInv.hidden = invites.length > 0;
-    for (const inv of invites) {
-      const li = document.createElement("li");
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      const when = new Date(inv.expiresAt).toLocaleString();
-      meta.innerHTML = `<strong>${escapeHtml(inv.status)}</strong><span>${escapeHtml(inv.token.slice(0, 8))}… · expires ${escapeHtml(when)}</span>`;
-      const actions = document.createElement("div");
-      actions.className = "row";
-      if (inv.pending) {
-        const copy = document.createElement("button");
-        copy.className = "btn";
-        copy.type = "button";
-        copy.textContent = "Copy";
-        copy.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(inv.url);
-            showShareOk("Invite link copied.");
-          } catch {
-            showShareErr("Could not copy — select the URL from Create instead.");
-          }
-        };
-        const rev = document.createElement("button");
-        rev.className = "btn danger";
-        rev.type = "button";
-        rev.textContent = "Revoke";
-        rev.onclick = () => revokeInvite(inv.token);
-        actions.append(copy, rev);
-      }
-      li.append(meta, actions);
-      listElInv.append(li);
-    }
+    cachedInvites = data.invites || [];
   } catch (err) {
     showShareErr(err.message || String(err));
   }
@@ -256,68 +241,90 @@ async function revokeInvite(token) {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     showShareOk("Invite revoked.");
-    document.getElementById("inviteCreated").hidden = true;
     await loadInvites();
+    renderGrantEditor();
   } catch (err) {
     showShareErr(err.message || String(err));
   }
 }
 
-document.getElementById("createInviteBtn").onclick = async () => {
+async function createInviteFromGrant(grantIndex) {
   if (!sharingFor) return;
   showShareErr("");
   showShareOk("");
   try {
+    const scope = parseGrantScope(draftGrants[grantIndex]);
     const r = await fetch(`/api/recorders/${encodeURIComponent(sharingFor.id)}/invites`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(scope),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
-    const url = data.invite?.url || "";
-    document.getElementById("inviteUrlOut").value = url;
-    document.getElementById("inviteCreated").hidden = false;
-    showShareOk("Invite created — single-use · expires in 7 days.");
+    draftGrants[grantIndex].lastInviteUrl = data.invite?.url || "";
+    showShareOk(
+      `Invite created for ${data.invite?.scope || "this grant"} — single-use · expires in 7 days.`,
+    );
     await loadInvites();
+    renderGrantEditor();
   } catch (err) {
     showShareErr(err.message || String(err));
   }
-};
-
-document.getElementById("inviteCopyBtn").onclick = async () => {
-  const url = document.getElementById("inviteUrlOut").value;
-  if (!url) return;
-  try {
-    await navigator.clipboard.writeText(url);
-    showShareOk("Invite link copied.");
-  } catch {
-    showShareErr("Could not copy — select the URL field and copy manually.");
-  }
-};
+}
 
 function renderGrantEditor() {
   shareGrants.innerHTML = "";
+  const audienceLabels = {
+    public: "public",
+    logged_in: "all logged-in users",
+    users: "certain emails",
+    invite: "invite link (single-use)",
+  };
   draftGrants.forEach((g, i) => {
     const box = document.createElement("div");
     box.className = "callout";
     box.style.marginBottom = "10px";
-    const audienceOpts = ["public", "logged_in", "users"]
-      .map(
-        (a) =>
-          `<option value="${a}"${g.audience === a ? " selected" : ""}>${
-            a === "logged_in" ? "all logged-in" : a === "users" ? "certain emails" : "public"
-          }</option>`,
-      )
+    const audienceOpts = ["public", "logged_in", "users", "invite"]
+      .map((a) => `<option value="${a}"${g.audience === a ? " selected" : ""}>${audienceLabels[a]}</option>`)
       .join("");
-    const emailsHtml =
-      g.audience === "users"
-        ? `<label class="field">Emails (comma-separated)
+    let extraHtml = "";
+    if (g.audience === "users") {
+      extraHtml = `<label class="field">Emails (comma-separated)
         <input data-field="emails" data-i="${i}" value="${escapeHtml(g.emails)}" placeholder="friend@example.com" autocomplete="off" />
       </label>
-      <p class="hint">They get access when they sign in with that address (Google). No need for them to exist on the hub yet — and we never show you a directory of other users.</p>`
+      <p class="hint">Access applies when they sign in with that Google address. They don’t need an account yet.</p>`;
+    } else if (g.audience === "invite") {
+      const pending = cachedInvites.filter((inv) => inv.pending);
+      const listHtml = pending.length
+        ? `<ul class="list" style="margin:8px 0">${pending
+            .map(
+              (inv) => `<li>
+            <div class="meta"><strong>${escapeHtml(inv.scope)}</strong>
+              <span>expires ${escapeHtml(new Date(inv.expiresAt).toLocaleString())}</span></div>
+            <div class="row">
+              <button class="btn" type="button" data-copy-inv="${escapeHtml(inv.url)}">Copy</button>
+              <button class="btn danger" type="button" data-revoke-inv="${escapeHtml(inv.token)}">Revoke</button>
+            </div>
+          </li>`,
+            )
+            .join("")}</ul>`
+        : `<p class="hint">No pending invites yet.</p>`;
+      const createdHtml = g.lastInviteUrl
+        ? `<label class="field">New link
+            <input readonly value="${escapeHtml(g.lastInviteUrl)}" style="font-family:monospace;font-size:0.85rem" />
+          </label>
+          <button class="btn" type="button" data-copy-inv="${escapeHtml(g.lastInviteUrl)}">Copy link</button>`
         : "";
+      extraHtml = `
+        <p class="hint">Creates a single-use link for the systems/talkgroups above (blank = whole instance).
+          Claimant signs in; the link burns; they get that access. Expires in 7 days if unused. Not saved with “Save sharing” — click Create below.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn primary" type="button" data-create-inv="${i}">Create invite link</button>
+        </div>
+        ${createdHtml}
+        ${listHtml}`;
+    }
     box.innerHTML = `
       <label class="field">Audience
         <select data-field="audience" data-i="${i}">${audienceOpts}</select>
@@ -328,7 +335,7 @@ function renderGrantEditor() {
       <label class="field">Talkgroups (system:number, comma-separated)
         <input data-field="talkgroups" data-i="${i}" value="${escapeHtml(g.talkgroups)}" />
       </label>
-      ${emailsHtml}
+      ${extraHtml}
       <button class="btn danger" type="button" data-remove="${i}">Remove grant</button>
     `;
     shareGrants.append(box);
@@ -347,10 +354,26 @@ function renderGrantEditor() {
       renderGrantEditor();
     };
   });
+  shareGrants.querySelectorAll("button[data-create-inv]").forEach((el) => {
+    el.onclick = () => createInviteFromGrant(Number(el.dataset.createInv));
+  });
+  shareGrants.querySelectorAll("button[data-copy-inv]").forEach((el) => {
+    el.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(el.dataset.copyInv);
+        showShareOk("Invite link copied.");
+      } catch {
+        showShareErr("Could not copy — select the URL field and copy manually.");
+      }
+    };
+  });
+  shareGrants.querySelectorAll("button[data-revoke-inv]").forEach((el) => {
+    el.onclick = () => revokeInvite(el.dataset.revokeInv);
+  });
 }
 
 document.getElementById("addGrantBtn").onclick = () => {
-  draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "" });
+  draftGrants.push({ id: "", audience: "public", systems: "", talkgroups: "", emails: "", lastInviteUrl: "" });
   renderGrantEditor();
 };
 
@@ -358,23 +381,10 @@ document.getElementById("saveGrantsBtn").onclick = async () => {
   if (!sharingFor) return;
   showShareErr("");
   try {
-    const grants = draftGrants.map((g) => {
-      const systems = g.systems
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const talkgroups = g.talkgroups
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((pair) => {
-          const i = pair.lastIndexOf(":");
-          if (i < 0) throw new Error(`bad talkgroup "${pair}" (use system:number)`);
-          const system = pair.slice(0, i);
-          const talkgroup = Number(pair.slice(i + 1));
-          if (!system || !Number.isInteger(talkgroup)) throw new Error(`bad talkgroup "${pair}"`);
-          return { system, talkgroup };
-        });
+    const grants = draftGrants
+      .filter((g) => g.audience !== "invite")
+      .map((g) => {
+      const { systems, talkgroups } = parseGrantScope(g);
       const emails =
         g.audience === "users"
           ? g.emails
@@ -399,13 +409,17 @@ document.getElementById("saveGrantsBtn").onclick = async () => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     showShareOk("Sharing saved.");
+    const inviteDrafts = draftGrants.filter((g) => g.audience === "invite");
     draftGrants = (data.grants || []).map((g) => ({
       id: g.id,
       audience: g.audience,
       systems: (g.systems || []).join(", "),
       talkgroups: (g.talkgroups || []).map((t) => `${t.system}:${t.talkgroup}`).join(", "),
       emails: (g.emails || []).join(", "),
+      lastInviteUrl: "",
     }));
+    draftGrants.push(...inviteDrafts);
+    await loadInvites();
     renderGrantEditor();
   } catch (err) {
     showShareErr(err.message || String(err));

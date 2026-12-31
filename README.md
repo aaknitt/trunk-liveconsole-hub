@@ -125,9 +125,10 @@ share rules.
 1. **Public** — anonymous visitors  
 2. **All logged-in users** — any authenticated hub user  
 3. **Certain emails** — type addresses (no hub user directory); access applies when they sign in  
-4. **Invite link** (Admin → Sharing) — single-use URL for Discord/SMS when you don’t know their
-   email; they sign in, the link is burned, and they get a full-instance email grant. Unused links
-   expire after 7 days; owners can revoke pending ones.
+4. **Invite link** (Audience on a grant) — single-use URL for Discord/SMS when you don’t know their
+   email; systems/talkgroups on that grant are what the link shares (blank = whole instance). They
+   sign in, the link is burned, and they get a matching email grant. Unused links expire after 7
+   days; owners can revoke pending ones.
 
 Each grant is an **allowlist** of systems and/or talkgroups (empty systems + empty talkgroups =
 the whole recorder). Default for a newly added instance: one **public** full-recorder grant.

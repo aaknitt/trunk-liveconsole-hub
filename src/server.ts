@@ -339,16 +339,29 @@ function publicOrigin(req: IncomingMessage, hub: Hub): string {
   return `${proto}://${host}`;
 }
 
-function invitePublic(inv: {
-  token: string;
-  recorderId: string;
-  createdAt: number;
-  expiresAt: number;
-  claimedAt: number | null;
-  claimedBy: string | null;
-  revokedAt: number | null;
-}, req: IncomingMessage, hub: Hub) {
+function invitePublic(
+  inv: {
+    token: string;
+    recorderId: string;
+    createdAt: number;
+    expiresAt: number;
+    claimedAt: number | null;
+    claimedBy: string | null;
+    revokedAt: number | null;
+    systems: string[];
+    talkgroups: { system: string; talkgroup: number }[];
+  },
+  req: IncomingMessage,
+  hub: Hub,
+) {
   const pending = !inv.claimedAt && !inv.revokedAt && inv.expiresAt > Date.now();
+  const scope =
+    inv.systems.length === 0 && inv.talkgroups.length === 0
+      ? "whole instance"
+      : [
+          ...inv.systems.map((s) => `system:${s}`),
+          ...inv.talkgroups.map((t) => `${t.system}:${t.talkgroup}`),
+        ].join(", ");
   return {
     token: inv.token,
     recorderId: inv.recorderId,
@@ -358,6 +371,9 @@ function invitePublic(inv: {
     claimedAt: inv.claimedAt,
     claimedBy: inv.claimedBy,
     revokedAt: inv.revokedAt,
+    systems: inv.systems,
+    talkgroups: inv.talkgroups,
+    scope,
     pending,
     status: inv.revokedAt
       ? "revoked"
@@ -396,7 +412,19 @@ async function handleRecorderInvites(
   if (req.method === "POST") {
     const user = requireOwnerOrAdmin(hub, store, req, recorderId);
     if (!user) throw new Error("sign in required");
-    const inv = store.createInvite({ recorderId, createdBy: user.id });
+    const body = await readJson(req);
+    const systems = Array.isArray(body.systems) ? body.systems.map((s) => String(s)).filter(Boolean) : [];
+    const talkgroups = Array.isArray(body.talkgroups)
+      ? body.talkgroups.map((t) => {
+          if (!t || typeof t !== "object") throw new Error("talkgroup row required");
+          const T = t as Record<string, unknown>;
+          const system = String(T.system ?? "");
+          const talkgroup = Number(T.talkgroup);
+          if (!system || !Number.isInteger(talkgroup)) throw new Error("talkgroup needs system + talkgroup");
+          return { system, talkgroup };
+        })
+      : [];
+    const inv = store.createInvite({ recorderId, createdBy: user.id, systems, talkgroups });
     json(res, 201, { invite: invitePublic(inv, req, hub) });
     return;
   }
